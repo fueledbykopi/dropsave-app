@@ -1,44 +1,68 @@
 package com.dropsave.app.engine
 
-import android.content.ContentUris
-import android.content.ContentValues
 import android.content.Context
-import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
 import com.dropsave.app.DropSaveApp
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 
 object DownloadEngine {
 
-    private const val FOLDER_NAME = "DropSave"
+    private const val DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     suspend fun ensureReady(): Boolean = DropSaveApp.engineReady.await()
 
-    suspend fun fetchPreview(rawUrl: String): MediaPreview = withContext(Dispatchers.IO) {
-        if (!ensureReady()) {
-            throw IllegalStateException("Engine belum siap: ${DropSaveApp.initError ?: "coba buka ulang aplikasi."}")
-        }
+    suspend fun fetchPreview(context: Context, rawUrl: String): MediaPreview = withContext(Dispatchers.IO) {
         val cleanUrl = SocialPlatform.extractFirstUrl(rawUrl)
             ?: throw IllegalArgumentException("Link tidak valid")
+        val platform = SocialPlatform.detect(cleanUrl)
 
-        val info = YoutubeDL.getInstance().getInfo(cleanUrl)
-        MediaPreview(
-            url = cleanUrl,
-            title = info.title?.takeIf { it.isNotBlank() } ?: "Video Tanpa Judul",
-            uploader = info.uploader?.takeIf { it.isNotBlank() } ?: SocialPlatform.detect(cleanUrl).displayName,
-            thumbnailUrl = info.thumbnail,
-            durationSeconds = info.duration,
-            platform = SocialPlatform.detect(cleanUrl)
-        )
+        // Untuk Instagram, coba fast preview (Embed/GraphQL/Mirror) dulu agar thumbnail cepat & tahan blokir
+        if (platform == SocialPlatform.INSTAGRAM) {
+            val fast = InstagramFallbackExtractor.fetchFastPreview(context, cleanUrl)
+            if (fast != null) return@withContext fast
+        }
+
+        // Coba yt-dlp getInfo
+        if (ensureReady()) {
+            try {
+                val request = YoutubeDLRequest(cleanUrl).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-check-certificates")
+                    addOption("--user-agent", DESKTOP_UA)
+                    if (platform == SocialPlatform.INSTAGRAM && CookieHelper.hasInstagramCookies(context)) {
+                        addOption("--cookies", CookieHelper.getCookieFile(context).absolutePath)
+                    }
+                }
+                val info = YoutubeDL.getInstance().getInfo(request)
+                return@withContext MediaPreview(
+                    url = cleanUrl,
+                    title = info.title?.takeIf { it.isNotBlank() } ?: "Video ${platform.displayName}",
+                    uploader = info.uploader?.takeIf { it.isNotBlank() } ?: platform.displayName,
+                    thumbnailUrl = info.thumbnail,
+                    durationSeconds = info.duration,
+                    platform = platform
+                )
+            } catch (_: Exception) {
+                // Fall through to OpenGraph fallback
+            }
+        }
+
+        // Fallback terakhir: OpenGraph meta tags
+        InstagramFallbackExtractor.fetchFastPreview(context, cleanUrl)
+            ?: MediaPreview(
+                url = cleanUrl,
+                title = "Video ${platform.displayName}",
+                uploader = platform.displayName,
+                thumbnailUrl = null,
+                durationSeconds = 0,
+                platform = platform
+            )
     }
 
     suspend fun download(
@@ -46,14 +70,21 @@ object DownloadEngine {
         rawUrl: String,
         quality: DownloadQuality,
         processId: String,
+        onMethodChange: (String) -> Unit = {},
         onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit
     ): SavedMediaItem = withContext(Dispatchers.IO) {
         if (!ensureReady()) {
             throw IllegalStateException("Engine belum siap: ${DropSaveApp.initError ?: "coba buka ulang aplikasi."}")
         }
 
-        val cleanUrl = SocialPlatform.extractFirstUrl(rawUrl)
+        val initialUrl = SocialPlatform.extractFirstUrl(rawUrl)
             ?: throw IllegalArgumentException("Link tidak valid")
+        val platform = SocialPlatform.detect(initialUrl)
+        val cleanUrl = if (platform == SocialPlatform.INSTAGRAM) {
+            InstagramFallbackExtractor.resolveRedirects(initialUrl)
+        } else {
+            initialUrl
+        }
 
         val tempDir = File(context.cacheDir, "dl_$processId").apply {
             if (exists()) deleteRecursively()
@@ -61,18 +92,142 @@ object DownloadEngine {
         }
 
         try {
-            val request = YoutubeDLRequest(cleanUrl).apply {
-                addOption("--no-playlist")
-                addOption("--no-mtime")
-                addOption("--restrict-filenames")
-                addOption("-o", "${tempDir.absolutePath}/%(title).80s_%(id)s.%(ext)s")
+            val errors = mutableListOf<String>()
 
-                if (quality.isAudioOnly) {
-                    addOption("-x")
-                    addOption("--audio-format", "mp3")
-                    addOption("--audio-quality", "0")
+            // === STRATEGI 1: yt-dlp (dengan cookies jika IG sudah login + header lengkap) ===
+            val hasIgCookies = platform == SocialPlatform.INSTAGRAM && CookieHelper.hasInstagramCookies(context)
+            onMethodChange(if (hasIgCookies) "yt-dlp + Cookies IG" else "yt-dlp Utama")
+            try {
+                runYtDlp(
+                    context = context,
+                    url = cleanUrl,
+                    platform = platform,
+                    quality = quality,
+                    tempDir = tempDir,
+                    processId = processId,
+                    useCookies = hasIgCookies,
+                    relaxed = false,
+                    onProgress = onProgress
+                )
+                findDownloadedFile(tempDir)?.let { file ->
+                    return@withContext StorageHelper.saveMediaToUserStorage(context, file, quality.isAudioOnly, platform)
+                }
+            } catch (e: Exception) {
+                if (isCancelledError(e)) throw e
+                errors.add("yt-dlp: ${shortError(e)}")
+                cleanTempDir(tempDir)
+            }
+
+            // === STRATEGI 2 (KHUSUS INSTAGRAM): Multi-Extractor (Embed -> GraphQL -> Direct -> Mirror) ===
+            if (platform == SocialPlatform.INSTAGRAM) {
+                onMethodChange("IG Multi-Fallback (Embed/GraphQL/Mirror)")
+                try {
+                    val extracted = InstagramFallbackExtractor.extractAllStrategies(context, cleanUrl)
+                    if (extracted != null) {
+                        onMethodChange("Unduh via ${extracted.methodLabel}")
+                        val safeName = extracted.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(70)
+                        val rawMp4 = File(tempDir, "${safeName}.mp4")
+                        InstagramFallbackExtractor.downloadDirectStream(
+                            videoUrl = extracted.videoUrl,
+                            destFile = rawMp4,
+                            cookieHeader = CookieHelper.getCookieHeader(context),
+                            onProgress = { pct -> onProgress(pct, 0L, extracted.methodLabel) }
+                        )
+
+                        val finalFile = if (quality.isAudioOnly) {
+                            convertToMp3ViaYtDlp(rawMp4, tempDir, processId) ?: rawMp4
+                        } else {
+                            rawMp4
+                        }
+                        val isAudioOutput = finalFile.extension.equals("mp3", ignoreCase = true)
+                        return@withContext StorageHelper.saveMediaToUserStorage(context, finalFile, isAudioOutput, platform)
+                    } else {
+                        errors.add("IG Fallback: tidak menemukan stream video")
+                    }
+                } catch (e: Exception) {
+                    if (isCancelledError(e)) throw e
+                    errors.add("IG Fallback: ${shortError(e)}")
+                    cleanTempDir(tempDir)
+                }
+            }
+
+            // === STRATEGI 3: yt-dlp Mode Kompatibilitas (IPv4 + Format Fleksibel) ===
+            onMethodChange("yt-dlp Mode Kompatibilitas")
+            try {
+                runYtDlp(
+                    context = context,
+                    url = cleanUrl,
+                    platform = platform,
+                    quality = quality,
+                    tempDir = tempDir,
+                    processId = processId,
+                    useCookies = hasIgCookies,
+                    relaxed = true,
+                    onProgress = onProgress
+                )
+                findDownloadedFile(tempDir)?.let { file ->
+                    return@withContext StorageHelper.saveMediaToUserStorage(context, file, quality.isAudioOnly, platform)
+                }
+            } catch (e: Exception) {
+                if (isCancelledError(e)) throw e
+                errors.add("Kompatibilitas: ${shortError(e)}")
+                cleanTempDir(tempDir)
+            }
+
+            val combined = errors.joinToString(" | ")
+            if (platform == SocialPlatform.INSTAGRAM && !hasIgCookies) {
+                throw IllegalStateException(
+                    "Instagram membatasi konten ini. Buka Pengaturan -> Login IG (Cookies) agar bisa diunduh. ($combined)"
+                )
+            }
+            throw IllegalStateException("Semua metode gagal: $combined")
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun runYtDlp(
+        context: Context,
+        url: String,
+        platform: SocialPlatform,
+        quality: DownloadQuality,
+        tempDir: File,
+        processId: String,
+        useCookies: Boolean,
+        relaxed: Boolean,
+        onProgress: (Float, Long, String) -> Unit
+    ) {
+        val request = YoutubeDLRequest(url).apply {
+            addOption("--no-playlist")
+            addOption("--no-mtime")
+            addOption("--restrict-filenames")
+            addOption("--no-check-certificates")
+            addOption("--geo-bypass")
+            addOption("--retries", "3")
+            addOption("--fragment-retries", "3")
+            addOption("--user-agent", DESKTOP_UA)
+            addOption("-o", "${tempDir.absolutePath}/%(title).75s_%(id)s.%(ext)s")
+
+            if (platform == SocialPlatform.INSTAGRAM) {
+                addOption("--add-header", "Referer:https://www.instagram.com/")
+                if (useCookies && CookieHelper.hasInstagramCookies(context)) {
+                    addOption("--cookies", CookieHelper.getCookieFile(context).absolutePath)
+                }
+            }
+
+            if (relaxed) {
+                addOption("--force-ipv4")
+            }
+
+            if (quality.isAudioOnly) {
+                addOption("-x")
+                addOption("--audio-format", "mp3")
+                addOption("--audio-quality", "0")
+            } else {
+                val formatSelector = if (relaxed) {
+                    "best/bestvideo+bestaudio"
                 } else {
-                    val formatSelector = when (quality) {
+                    when (quality) {
                         DownloadQuality.BEST ->
                             "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
                         DownloadQuality.HD_1080 ->
@@ -81,25 +236,52 @@ object DownloadEngine {
                             "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best"
                         DownloadQuality.AUDIO_MP3 -> "bestaudio/best"
                     }
-                    addOption("-f", formatSelector)
-                    addOption("--merge-output-format", "mp4")
                 }
+                addOption("-f", formatSelector)
+                addOption("--merge-output-format", "mp4")
             }
-
-            YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
-                val clamped = if (progress < 0f) 0f else progress.coerceIn(0f, 100f)
-                onProgress(clamped, etaInSeconds, line)
-            }
-
-            val outputFile = tempDir.listFiles()
-                ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-                ?.maxByOrNull { it.length() }
-                ?: throw IllegalStateException("File hasil download tidak ditemukan.")
-
-            saveToGallery(context, outputFile, quality.isAudioOnly)
-        } finally {
-            tempDir.deleteRecursively()
         }
+
+        YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+            val clamped = if (progress < 0f) 0f else progress.coerceIn(0f, 100f)
+            onProgress(clamped, etaInSeconds, line)
+        }
+    }
+
+    private fun convertToMp3ViaYtDlp(inputMp4: File, tempDir: File, processId: String): File? {
+        return try {
+            val outMp3 = File(tempDir, "${inputMp4.nameWithoutExtension}.mp3")
+            val req = YoutubeDLRequest(inputMp4.toURI().toString()).apply {
+                addOption("--enable-file-urls")
+                addOption("-x")
+                addOption("--audio-format", "mp3")
+                addOption("-o", outMp3.absolutePath)
+            }
+            YoutubeDL.getInstance().execute(req, "${processId}_mp3")
+            if (outMp3.exists() && outMp3.length() > 1000L) outMp3 else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findDownloadedFile(tempDir: File): File? {
+        return tempDir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") && it.length() > 1024L }
+            ?.maxByOrNull { it.length() }
+    }
+
+    private fun cleanTempDir(tempDir: File) {
+        tempDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    private fun isCancelledError(e: Exception): Boolean {
+        val msg = e.message.orEmpty()
+        return msg.contains("destroyed", ignoreCase = true) || msg.contains("cancel", ignoreCase = true)
+    }
+
+    private fun shortError(e: Exception): String {
+        val msg = e.message.orEmpty()
+        return msg.lines().lastOrNull { it.isNotBlank() }?.take(90) ?: "error"
     }
 
     fun cancel(processId: String) {
@@ -121,152 +303,17 @@ object DownloadEngine {
         }
     }
 
-    private fun saveToGallery(
-        context: Context,
-        sourceFile: File,
-        isAudio: Boolean
-    ): SavedMediaItem {
-        val ext = sourceFile.extension.lowercase().ifBlank { if (isAudio) "mp3" else "mp4" }
-        val mimeType = when (ext) {
-            "mp3" -> "audio/mpeg"
-            "m4a" -> "audio/mp4"
-            "webm" -> if (isAudio) "audio/webm" else "video/webm"
-            "mkv" -> "video/x-matroska"
-            else -> if (isAudio) "audio/mpeg" else "video/mp4"
-        }
-        val displayName = sourceFile.name
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val collection = if (isAudio) {
-                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            }
-            val relativePath = if (isAudio) {
-                "${Environment.DIRECTORY_MUSIC}/$FOLDER_NAME"
-            } else {
-                "${Environment.DIRECTORY_MOVIES}/$FOLDER_NAME"
-            }
-
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-
-            val resolver = context.contentResolver
-            val itemUri = resolver.insert(collection, values)
-                ?: throw IllegalStateException("Gagal menyimpan ke Galeri.")
-
-            resolver.openOutputStream(itemUri)?.use { out ->
-                FileInputStream(sourceFile).use { input ->
-                    input.copyTo(out)
-                }
-            }
-
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(itemUri, values, null, null)
-
-            val id = ContentUris.parseId(itemUri)
-            return SavedMediaItem(
-                id = id,
-                contentUri = itemUri,
-                title = displayName,
-                sizeBytes = sourceFile.length(),
-                dateAddedSec = System.currentTimeMillis() / 1000L,
-                isAudio = isAudio,
-                mimeType = mimeType
-            )
-        } else {
-            val baseDir = Environment.getExternalStoragePublicDirectory(
-                if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
-            )
-            val targetDir = File(baseDir, FOLDER_NAME).apply { mkdirs() }
-            val destFile = File(targetDir, displayName)
-            FileInputStream(sourceFile).use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output)
-                }
-            }
-            MediaScannerConnection.scanFile(
-                context,
-                arrayOf(destFile.absolutePath),
-                arrayOf(mimeType),
-                null
-            )
-            return SavedMediaItem(
-                id = destFile.lastModified(),
-                contentUri = Uri.fromFile(destFile),
-                title = displayName,
-                sizeBytes = destFile.length(),
-                dateAddedSec = destFile.lastModified() / 1000L,
-                isAudio = isAudio,
-                mimeType = mimeType
-            )
-        }
-    }
-
     suspend fun loadSavedHistory(context: Context): List<SavedMediaItem> = withContext(Dispatchers.IO) {
-        val items = mutableListOf<SavedMediaItem>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            queryMediaStore(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, false, items)
-            queryMediaStore(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, items)
-        }
-        items.sortedByDescending { it.dateAddedSec }
-    }
-
-    private fun queryMediaStore(
-        context: Context,
-        collection: Uri,
-        isAudio: Boolean,
-        out: MutableList<SavedMediaItem>
-    ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val projection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.SIZE,
-            MediaStore.MediaColumns.DATE_ADDED,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.RELATIVE_PATH
-        )
-        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
-        val args = arrayOf("%$FOLDER_NAME%")
-        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-
-        try {
-            context.contentResolver.query(collection, projection, selection, args, sortOrder)?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
-                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
-
-                while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idCol)
-                    val uri = ContentUris.withAppendedId(collection, id)
-                    out.add(
-                        SavedMediaItem(
-                            id = id,
-                            contentUri = uri,
-                            title = cursor.getString(nameCol) ?: "Media",
-                            sizeBytes = cursor.getLong(sizeCol),
-                            dateAddedSec = cursor.getLong(dateCol),
-                            isAudio = isAudio,
-                            mimeType = cursor.getString(mimeCol) ?: if (isAudio) "audio/mpeg" else "video/mp4"
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-        }
+        StorageHelper.loadSavedHistory(context)
     }
 
     suspend fun deleteSavedItem(context: Context, item: SavedMediaItem): Boolean = withContext(Dispatchers.IO) {
         try {
-            context.contentResolver.delete(item.contentUri, null, null) > 0
+            if (item.contentUri.toString().contains("document/")) {
+                DocumentFile.fromSingleUri(context, item.contentUri)?.delete() == true
+            } else {
+                context.contentResolver.delete(item.contentUri, null, null) > 0
+            }
         } catch (_: Exception) {
             false
         }

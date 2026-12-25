@@ -5,24 +5,56 @@ import androidx.compose.ui.graphics.Color
 enum class SocialPlatform(
     val displayName: String,
     val accentColor: Color,
-    val shortTag: String
+    val shortTag: String,
+    val folderSlug: String
 ) {
-    TIKTOK("TikTok", Color(0xFFFF2D55), "TT"),
-    INSTAGRAM("Instagram", Color(0xFFE1306C), "IG"),
-    X("X / Twitter", Color(0xFF1D9BF0), "X"),
-    YOUTUBE("YouTube", Color(0xFFFF3B30), "YT"),
-    FACEBOOK("Facebook", Color(0xFF1877F2), "FB"),
-    THREADS("Threads", Color(0xFF636366), "TH"),
-    REDDIT("Reddit", Color(0xFFFF5700), "RD"),
-    PINTEREST("Pinterest", Color(0xFFE60023), "PI"),
-    TWITCH("Twitch", Color(0xFF9146FF), "TW"),
-    OTHER("Video Link", Color(0xFF007AFF), "WEB");
+    TIKTOK("TikTok", Color(0xFFFF2D55), "TT", "TikTok"),
+    INSTAGRAM("Instagram", Color(0xFFE1306C), "IG", "Instagram"),
+    X("X / Twitter", Color(0xFF1D9BF0), "X", "Twitter_X"),
+    YOUTUBE("YouTube", Color(0xFFFF3B30), "YT", "YouTube"),
+    FACEBOOK("Facebook", Color(0xFF1877F2), "FB", "Facebook"),
+    THREADS("Threads", Color(0xFF636366), "TH", "Threads"),
+    REDDIT("Reddit", Color(0xFFFF5700), "RD", "Reddit"),
+    PINTEREST("Pinterest", Color(0xFFE60023), "PI", "Pinterest"),
+    TWITCH("Twitch", Color(0xFF9146FF), "TW", "Twitch"),
+    OTHER("Video Link", Color(0xFF007AFF), "WEB", "Lainnya");
 
     companion object {
         private val URL_REGEX = Regex("(https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)", RegexOption.IGNORE_CASE)
+        private val IG_SHORTCODE_REGEX = Regex(
+            "(?:instagram\\.com|instagr\\.am)/(?:[^/]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)",
+            RegexOption.IGNORE_CASE
+        )
 
         fun extractFirstUrl(input: String): String? {
-            return URL_REGEX.find(input.trim())?.value
+            return extractAllUrls(input).firstOrNull()
+        }
+
+        fun extractAllUrls(input: String): List<String> {
+            return URL_REGEX.findAll(input)
+                .map { it.value.trimEnd('.', ',', ';', ')', ']', '"', '\'') }
+                .map { normalizeUrl(it) }
+                .distinct()
+                .toList()
+        }
+
+        fun normalizeUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            val lower = trimmed.lowercase()
+            if ("instagram.com" in lower || "instagr.am" in lower) {
+                val match = IG_SHORTCODE_REGEX.find(trimmed)
+                if (match != null) {
+                    val shortcode = match.groupValues[1]
+                    val isReel = "/reel" in lower
+                    val pathType = if (isReel) "reel" else "p"
+                    return "https://www.instagram.com/$pathType/$shortcode/"
+                }
+            }
+            return trimmed
+        }
+
+        fun extractInstagramShortcode(rawUrl: String): String? {
+            return IG_SHORTCODE_REGEX.find(rawUrl)?.groupValues?.getOrNull(1)
         }
 
         fun detect(rawUrl: String): SocialPlatform {
@@ -59,7 +91,8 @@ data class MediaPreview(
     val uploader: String,
     val thumbnailUrl: String?,
     val durationSeconds: Int,
-    val platform: SocialPlatform
+    val platform: SocialPlatform,
+    val directVideoUrl: String? = null
 )
 
 data class SavedMediaItem(
@@ -69,5 +102,20 @@ data class SavedMediaItem(
     val sizeBytes: Long,
     val dateAddedSec: Long,
     val isAudio: Boolean,
-    val mimeType: String
+    val mimeType: String,
+    val folderLabel: String = "DropSave"
+)
+
+enum class BatchItemStatus { QUEUED, DOWNLOADING, DONE, FAILED }
+
+data class BatchDownloadItem(
+    val id: String,
+    val url: String,
+    val platform: SocialPlatform,
+    val status: BatchItemStatus = BatchItemStatus.QUEUED,
+    val progress: Float = 0f,
+    val methodUsed: String = "",
+    val error: String? = null,
+    val preview: MediaPreview? = null,
+    val savedItem: SavedMediaItem? = null
 )

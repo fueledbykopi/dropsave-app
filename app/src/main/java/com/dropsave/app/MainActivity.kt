@@ -1,13 +1,17 @@
 package com.dropsave.app
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
@@ -42,11 +46,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -67,9 +74,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,12 +93,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.VideoFrameDecoder
+import coil.request.ImageRequest
+import com.dropsave.app.engine.BatchDownloadItem
+import com.dropsave.app.engine.BatchItemStatus
+import com.dropsave.app.engine.CookieHelper
 import com.dropsave.app.engine.DownloadEngine
 import com.dropsave.app.engine.DownloadQuality
 import com.dropsave.app.engine.MediaPreview
 import com.dropsave.app.engine.SavedMediaItem
 import com.dropsave.app.engine.SocialPlatform
+import com.dropsave.app.engine.StorageHelper
+import com.dropsave.app.ui.components.InstagramLoginDialog
 import com.dropsave.app.ui.components.IosFloatingTabBar
 import com.dropsave.app.ui.components.IosGlassCard
 import com.dropsave.app.ui.components.IosPrimaryButton
@@ -132,8 +145,12 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {
-                val extracted = SocialPlatform.extractFirstUrl(sharedText) ?: sharedText.trim()
-                incomingSharedUrl.value = extracted
+                val extracted = SocialPlatform.extractAllUrls(sharedText)
+                incomingSharedUrl.value = if (extracted.isNotEmpty()) {
+                    extracted.joinToString("\n")
+                } else {
+                    sharedText.trim()
+                }
             }
         }
     }
@@ -149,35 +166,61 @@ fun DropSaveScreen(
     val colors = LocalIosColors.current
     val scope = rememberCoroutineScope()
 
+    val videoImageLoader = remember(context) {
+        ImageLoader.Builder(context)
+            .components { add(VideoFrameDecoder.Factory()) }
+            .crossfade(true)
+            .build()
+    }
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var urlText by remember { mutableStateOf("") }
     var selectedQuality by remember { mutableStateOf(DownloadQuality.BEST) }
 
-    var preview by remember { mutableStateOf<MediaPreview?>(null) }
+    var previews by remember { mutableStateOf<List<MediaPreview>>(emptyList()) }
     var isFetchingPreview by remember { mutableStateOf(false) }
 
     var isDownloading by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var downloadEta by remember { mutableLongStateOf(0L) }
+    var batchQueue by remember { mutableStateOf<List<BatchDownloadItem>>(emptyList()) }
     var currentProcessId by remember { mutableStateOf<String?>(null) }
+    var cancelRequested by remember { mutableStateOf(false) }
 
     var statusError by remember { mutableStateOf<String?>(null) }
-    var lastSavedItem by remember { mutableStateOf<SavedMediaItem?>(null) }
     var savedHistory by remember { mutableStateOf<List<SavedMediaItem>>(emptyList()) }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showIgLoginDialog by remember { mutableStateOf(false) }
     var isUpdatingEngine by remember { mutableStateOf(false) }
     var engineUpdateMessage by remember { mutableStateOf<String?>(null) }
 
-    val extractedUrl = remember(urlText) { SocialPlatform.extractFirstUrl(urlText) }
-    val detectedPlatform = remember(extractedUrl) {
-        extractedUrl?.let { SocialPlatform.detect(it) }
+    var hasIgCookies by remember { mutableStateOf(CookieHelper.hasInstagramCookies(context)) }
+    var customFolderName by remember { mutableStateOf(StorageHelper.getCustomFolderName(context)) }
+    var destinationLabel by remember { mutableStateOf(StorageHelper.getDisplayDestination(context)) }
+    var hasCustomTree by remember { mutableStateOf(StorageHelper.getCustomTreeUri(context) != null) }
+
+    val extractedUrls = remember(urlText) { SocialPlatform.extractAllUrls(urlText) }
+    val primaryPlatform = remember(extractedUrls) {
+        extractedUrls.firstOrNull()?.let { SocialPlatform.detect(it) }
     }
 
     val auraAccent by animateColorAsState(
-        targetValue = detectedPlatform?.accentColor ?: colors.accent,
+        targetValue = primaryPlatform?.accentColor ?: colors.accent,
         label = "auraAccent"
     )
+
+    val legacyPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            StorageHelper.setCustomTreeUri(context, treeUri)
+            hasCustomTree = true
+            destinationLabel = StorageHelper.getDisplayDestination(context)
+        }
+    }
 
     fun refreshHistory() {
         scope.launch {
@@ -186,16 +229,17 @@ fun DropSaveScreen(
     }
 
     LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            legacyPermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
         refreshHistory()
     }
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
-            urlText = sharedUrl
+            urlText = if (urlText.isBlank()) sharedUrl else "$urlText\n$sharedUrl"
             selectedTab = 0
-            preview = null
             statusError = null
-            lastSavedItem = null
             onSharedUrlConsumed()
         }
     }
@@ -204,20 +248,29 @@ fun DropSaveScreen(
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clip = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
         if (!clip.isNullOrBlank()) {
-            urlText = SocialPlatform.extractFirstUrl(clip) ?: clip.trim()
-            preview = null
+            val urls = SocialPlatform.extractAllUrls(clip)
+            val toInsert = if (urls.isNotEmpty()) urls.joinToString("\n") else clip.trim()
+            urlText = if (urlText.isBlank()) toInsert else "$urlText\n$toInsert"
             statusError = null
-            lastSavedItem = null
         }
     }
 
-    fun fetchPreview() {
-        val target = extractedUrl ?: return
+    fun fetchPreviews() {
+        if (extractedUrls.isEmpty()) return
         isFetchingPreview = true
         statusError = null
         scope.launch {
             try {
-                preview = DownloadEngine.fetchPreview(target)
+                val list = mutableListOf<MediaPreview>()
+                extractedUrls.take(10).forEach { target ->
+                    runCatching {
+                        list.add(DownloadEngine.fetchPreview(context, target))
+                    }
+                }
+                previews = list
+                if (list.isEmpty()) {
+                    statusError = "Preview tidak tersedia, tapi kamu tetap bisa langsung klik Unduh."
+                }
             } catch (e: Exception) {
                 statusError = friendlyError(e.message)
             } finally {
@@ -226,35 +279,87 @@ fun DropSaveScreen(
         }
     }
 
-    fun startDownload() {
-        val target = extractedUrl ?: return
-        val pid = UUID.randomUUID().toString()
-        currentProcessId = pid
+    fun startBatchDownload(urlsToDownload: List<String> = extractedUrls) {
+        if (urlsToDownload.isEmpty() || isDownloading) return
         isDownloading = true
-        downloadProgress = 0f
-        downloadEta = 0L
+        cancelRequested = false
         statusError = null
-        lastSavedItem = null
+
+        val initialItems = urlsToDownload.map { u ->
+            BatchDownloadItem(
+                id = UUID.randomUUID().toString(),
+                url = u,
+                platform = SocialPlatform.detect(u),
+                preview = previews.firstOrNull { it.url == u }
+            )
+        }
+        batchQueue = initialItems
 
         scope.launch {
             try {
-                val saved = DownloadEngine.download(
-                    context = context,
-                    rawUrl = target,
-                    quality = selectedQuality,
-                    processId = pid
-                ) { progress, eta, _ ->
-                    downloadProgress = progress
-                    downloadEta = eta
-                }
-                lastSavedItem = saved
-                refreshHistory()
-            } catch (e: Exception) {
-                val msg = e.message.orEmpty()
-                if (!msg.contains("destroyed", ignoreCase = true) &&
-                    !msg.contains("cancel", ignoreCase = true)
-                ) {
-                    statusError = friendlyError(msg)
+                for (item in initialItems) {
+                    if (cancelRequested) break
+                    val pid = item.id
+                    currentProcessId = pid
+
+                    batchQueue = batchQueue.map {
+                        if (it.id == pid) it.copy(status = BatchItemStatus.DOWNLOADING, progress = 2f, error = null)
+                        else it
+                    }
+
+                    // Ambil thumbnail cepat jika belum ada
+                    if (item.preview == null) {
+                        val quickPrev = runCatching { DownloadEngine.fetchPreview(context, item.url) }.getOrNull()
+                        if (quickPrev != null) {
+                            batchQueue = batchQueue.map {
+                                if (it.id == pid) it.copy(preview = quickPrev) else it
+                            }
+                        }
+                    }
+
+                    try {
+                        val saved = DownloadEngine.download(
+                            context = context,
+                            rawUrl = item.url,
+                            quality = selectedQuality,
+                            processId = pid,
+                            onMethodChange = { method ->
+                                batchQueue = batchQueue.map {
+                                    if (it.id == pid) it.copy(methodUsed = method) else it
+                                }
+                            },
+                            onProgress = { prog, _, _ ->
+                                batchQueue = batchQueue.map {
+                                    if (it.id == pid) it.copy(progress = prog) else it
+                                }
+                            }
+                        )
+                        batchQueue = batchQueue.map {
+                            if (it.id == pid) {
+                                it.copy(
+                                    status = BatchItemStatus.DONE,
+                                    progress = 100f,
+                                    savedItem = saved
+                                )
+                            } else it
+                        }
+                        refreshHistory()
+                    } catch (e: Exception) {
+                        val msg = e.message.orEmpty()
+                        if (cancelRequested || msg.contains("destroyed", ignoreCase = true)) {
+                            batchQueue = batchQueue.map {
+                                if (it.id == pid) it.copy(status = BatchItemStatus.FAILED, error = "Dibatalkan")
+                                else it
+                            }
+                            break
+                        } else {
+                            batchQueue = batchQueue.map {
+                                if (it.id == pid) {
+                                    it.copy(status = BatchItemStatus.FAILED, error = friendlyError(msg))
+                                } else it
+                            }
+                        }
+                    }
                 }
             } finally {
                 isDownloading = false
@@ -264,6 +369,7 @@ fun DropSaveScreen(
     }
 
     fun cancelDownload() {
+        cancelRequested = true
         currentProcessId?.let { DownloadEngine.cancel(it) }
         isDownloading = false
         currentProcessId = null
@@ -274,7 +380,6 @@ fun DropSaveScreen(
             .fillMaxSize()
             .background(colors.background)
     ) {
-        // Subtle iOS Liquid Glass ambient top glow
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -294,7 +399,7 @@ fun DropSaveScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // iOS Top Navigation Bar
+            // Top Navigation Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -312,12 +417,14 @@ fun DropSaveScreen(
                     )
                     Text(
                         text = if (selectedTab == 0) {
-                            "Unduh video sosmed instan & ringan"
+                            "Multi-link & Multi-fallback IG, TikTok, X, YT"
                         } else {
-                            "Tersimpan di Galeri / DropSave"
+                            "Tersimpan di $destinationLabel"
                         },
                         color = colors.labelSecondary,
-                        fontSize = 13.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -345,23 +452,29 @@ fun DropSaveScreen(
                     urlText = urlText,
                     onUrlChange = {
                         urlText = it
-                        preview = null
                         statusError = null
                     },
-                    detectedPlatform = detectedPlatform,
-                    extractedUrl = extractedUrl,
+                    extractedUrls = extractedUrls,
+                    primaryPlatform = primaryPlatform,
                     selectedQuality = selectedQuality,
                     onQualitySelect = { selectedQuality = it },
-                    preview = preview,
+                    destinationLabel = destinationLabel,
+                    hasIgCookies = hasIgCookies,
+                    previews = previews,
                     isFetchingPreview = isFetchingPreview,
                     isDownloading = isDownloading,
-                    downloadProgress = downloadProgress,
-                    downloadEta = downloadEta,
+                    batchQueue = batchQueue,
                     statusError = statusError,
-                    lastSavedItem = lastSavedItem,
+                    videoImageLoader = videoImageLoader,
                     onPaste = ::pasteFromClipboard,
-                    onPreview = ::fetchPreview,
-                    onDownload = ::startDownload,
+                    onPickFolder = { folderPickerLauncher.launch(null) },
+                    onOpenIgLogin = { showIgLoginDialog = true },
+                    onPreview = ::fetchPreviews,
+                    onDownload = { startBatchDownload(extractedUrls) },
+                    onRetryFailed = {
+                        val failedUrls = batchQueue.filter { it.status == BatchItemStatus.FAILED }.map { it.url }
+                        if (failedUrls.isNotEmpty()) startBatchDownload(failedUrls)
+                    },
                     onCancel = ::cancelDownload,
                     onOpenItem = { openMediaItem(context, it) },
                     onShareItem = { shareMediaItem(context, it) }
@@ -369,6 +482,7 @@ fun DropSaveScreen(
             } else {
                 HistoryTabContent(
                     items = savedHistory,
+                    videoImageLoader = videoImageLoader,
                     onOpen = { openMediaItem(context, it) },
                     onShare = { shareMediaItem(context, it) },
                     onDelete = { item ->
@@ -382,7 +496,6 @@ fun DropSaveScreen(
             }
         }
 
-        // iOS 26 Floating Liquid Glass Capsule Tab Bar
         IosFloatingTabBar(
             selectedTab = selectedTab,
             historyCount = savedHistory.size,
@@ -397,6 +510,19 @@ fun DropSaveScreen(
         )
     }
 
+    if (showIgLoginDialog) {
+        InstagramLoginDialog(
+            onDismiss = { showIgLoginDialog = false },
+            onSaved = { ok ->
+                hasIgCookies = CookieHelper.hasInstagramCookies(context)
+                showIgLoginDialog = false
+                if (!ok) {
+                    statusError = "Sesi Instagram belum terdeteksi. Pastikan sudah login dulu sebelum tekan Simpan Sesi."
+                }
+            }
+        )
+    }
+
     if (showSettingsSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSettingsSheet = false },
@@ -407,10 +533,11 @@ fun DropSaveScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 22.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
                     text = "Pengaturan",
@@ -419,6 +546,151 @@ fun DropSaveScreen(
                     fontWeight = FontWeight.Bold
                 )
 
+                // Folder Khusus Storage Pengguna
+                IosGlassCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Folder Penyimpanan Khusus",
+                            color = colors.labelPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Lokasi aktif: $destinationLabel",
+                            color = colors.labelSecondary,
+                            fontSize = 12.sp
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.pillBackground)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicTextField(
+                                value = customFolderName,
+                                onValueChange = {
+                                    customFolderName = it
+                                    StorageHelper.setCustomFolderName(context, it)
+                                    destinationLabel = StorageHelper.getDisplayDestination(context)
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.labelPrimary, fontSize = 14.sp),
+                                cursorBrush = SolidColor(colors.accent),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.accent.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { folderPickerLauncher.launch(null) }
+                            ) {
+                                Text(
+                                    text = "Pilih Folder Storage",
+                                    color = colors.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                            if (hasCustomTree) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.pillBackground,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            StorageHelper.setCustomTreeUri(context, null)
+                                            hasCustomTree = false
+                                            destinationLabel = StorageHelper.getDisplayDestination(context)
+                                        }
+                                ) {
+                                    Text(
+                                        text = "Reset Default",
+                                        color = colors.labelSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Login Instagram (Cookies) untuk konten terbatas
+                IosGlassCard(contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sesi Instagram (Cookies)",
+                                color = colors.labelPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (hasIgCookies) {
+                                    "Aktif — tembus error 'content isn't available to everyone'."
+                                } else {
+                                    "Opsional: login agar video IG yang dibatasi tetap bisa diunduh."
+                                },
+                                color = if (hasIgCookies) colors.success else colors.labelSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        if (hasIgCookies) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.destructive.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        CookieHelper.clearInstagramCookies(context)
+                                        hasIgCookies = false
+                                    }
+                            ) {
+                                Text(
+                                    text = "Hapus",
+                                    color = colors.destructive,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFE1306C).copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        showSettingsSheet = false
+                                        showIgLoginDialog = true
+                                    }
+                            ) {
+                                Text(
+                                    text = "Login IG",
+                                    color = Color(0xFFE1306C),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Update Engine yt-dlp
                 IosGlassCard(contentPadding = PaddingValues(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -513,10 +785,10 @@ fun DropSaveScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "• Tekan Bagikan (Share) di TikTok, Instagram, X, atau YouTube lalu pilih DropSave.\n• Video otomatis masuk ke Galeri (Movies/DropSave) dan audio MP3 ke Music/DropSave.\n• Hanya mendukung konten publik.",
+                                text = "• Tempel banyak link sekaligus (pisahkan baris baru) untuk unduh massal otomatis.\n• Instagram memakai 5 metode fallback otomatis (yt-dlp, Embed, GraphQL, Direct, Mirror).\n• Hasil otomatis disimpan ke folder khusus per platform.",
                                 color = colors.labelSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp
                             )
                         }
                     }
@@ -530,20 +802,24 @@ fun DropSaveScreen(
 private fun DownloadTabContent(
     urlText: String,
     onUrlChange: (String) -> Unit,
-    detectedPlatform: SocialPlatform?,
-    extractedUrl: String?,
+    extractedUrls: List<String>,
+    primaryPlatform: SocialPlatform?,
     selectedQuality: DownloadQuality,
     onQualitySelect: (DownloadQuality) -> Unit,
-    preview: MediaPreview?,
+    destinationLabel: String,
+    hasIgCookies: Boolean,
+    previews: List<MediaPreview>,
     isFetchingPreview: Boolean,
     isDownloading: Boolean,
-    downloadProgress: Float,
-    downloadEta: Long,
+    batchQueue: List<BatchDownloadItem>,
     statusError: String?,
-    lastSavedItem: SavedMediaItem?,
+    videoImageLoader: ImageLoader,
     onPaste: () -> Unit,
+    onPickFolder: () -> Unit,
+    onOpenIgLogin: () -> Unit,
     onPreview: () -> Unit,
     onDownload: () -> Unit,
+    onRetryFailed: () -> Unit,
     onCancel: () -> Unit,
     onOpenItem: (SavedMediaItem) -> Unit,
     onShareItem: (SavedMediaItem) -> Unit
@@ -556,12 +832,11 @@ private fun DownloadTabContent(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 110.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Supported platforms pill strip
-        PlatformChipsRow(detectedPlatform = detectedPlatform)
+        PlatformChipsRow(detectedPlatform = primaryPlatform)
 
-        // Main Liquid Glass Input Card
+        // Multi-Link Input Card
         IosGlassCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -569,20 +844,25 @@ private fun DownloadTabContent(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "TAUTAN VIDEO",
+                    text = "TAUTAN VIDEO (BISA BANYAK LINK)",
                     color = colors.labelSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp
+                    letterSpacing = 0.7.sp
                 )
-                if (detectedPlatform != null) {
+                if (extractedUrls.isNotEmpty()) {
+                    val badgeColor = primaryPlatform?.accentColor ?: colors.accent
                     Surface(
                         shape = CircleShape,
-                        color = detectedPlatform.accentColor.copy(alpha = 0.15f)
+                        color = badgeColor.copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = detectedPlatform.displayName,
-                            color = detectedPlatform.accentColor,
+                            text = if (extractedUrls.size == 1) {
+                                primaryPlatform?.displayName ?: "1 Link"
+                            } else {
+                                "${extractedUrls.size} Link Terdeteksi"
+                            },
+                            color = badgeColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
@@ -593,40 +873,42 @@ private fun DownloadTabContent(
 
             Spacer(Modifier.height(10.dp))
 
-            // iOS Search/URL Bar
+            // Multi-line URL input box
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(colors.pillBackground)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Link,
                     contentDescription = null,
-                    tint = detectedPlatform?.accentColor ?: colors.labelSecondary,
-                    modifier = Modifier.size(20.dp)
+                    tint = primaryPlatform?.accentColor ?: colors.labelSecondary,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp)
                 )
                 Spacer(Modifier.width(10.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (urlText.isEmpty()) {
                         Text(
-                            text = "Tempel link TikTok, IG, X, YouTube...",
+                            text = "Tempel 1 atau banyak link IG, TikTok, X, YT (baris baru per link)...",
                             color = colors.labelTertiary,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
                         )
                     }
                     BasicTextField(
                         value = urlText,
                         onValueChange = onUrlChange,
-                        singleLine = true,
+                        singleLine = false,
+                        maxLines = 6,
                         textStyle = TextStyle(
                             color = colors.labelPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Normal
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
                         ),
                         cursorBrush = SolidColor(colors.accent),
                         modifier = Modifier.fillMaxWidth()
@@ -636,7 +918,7 @@ private fun DownloadTabContent(
                 if (urlText.isNotEmpty()) {
                     IconButton(
                         onClick = { onUrlChange("") },
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(26.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -645,28 +927,64 @@ private fun DownloadTabContent(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                } else {
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.accent.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onPaste)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentPaste,
+                            contentDescription = "Tempel",
+                            tint = colors.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (urlText.isBlank()) "Tempel Link" else "+ Tambah Link",
+                            color = colors.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (!hasIgCookies && extractedUrls.any { SocialPlatform.detect(it) == SocialPlatform.INSTAGRAM }) {
                     Surface(
                         shape = CircleShape,
-                        color = colors.accent.copy(alpha = 0.14f),
+                        color = Color(0xFFE1306C).copy(alpha = 0.14f),
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable(onClick = onPaste)
+                            .clickable(onClick = onOpenIgLogin)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ContentPaste,
-                                contentDescription = "Tempel",
-                                tint = colors.accent,
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = Color(0xFFE1306C),
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Tempel",
-                                color = colors.accent,
+                                text = "Login IG",
+                                color = Color(0xFFE1306C),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -675,7 +993,7 @@ private fun DownloadTabContent(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             Text(
                 text = "KUALITAS",
@@ -691,14 +1009,13 @@ private fun DownloadTabContent(
                 onSelect = onQualitySelect
             )
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Optional quick preview icon button
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = colors.pillBackground,
@@ -706,7 +1023,7 @@ private fun DownloadTabContent(
                         .size(54.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .clickable(
-                            enabled = extractedUrl != null && !isFetchingPreview && !isDownloading,
+                            enabled = extractedUrls.isNotEmpty() && !isFetchingPreview && !isDownloading,
                             onClick = onPreview
                         )
                 ) {
@@ -720,138 +1037,223 @@ private fun DownloadTabContent(
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Visibility,
-                                contentDescription = "Pratinjau",
-                                tint = if (extractedUrl != null) colors.labelPrimary else colors.labelTertiary,
+                                contentDescription = "Pratinjau Thumbnail",
+                                tint = if (extractedUrls.isNotEmpty()) colors.labelPrimary else colors.labelTertiary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                 }
 
+                val btnLabel = when {
+                    isDownloading -> "Mengunduh..."
+                    extractedUrls.size > 1 -> "Unduh Semua (${extractedUrls.size})"
+                    else -> "Unduh Sekarang"
+                }
+
                 IosPrimaryButton(
-                    text = if (isDownloading) "Mengunduh..." else "Unduh Sekarang",
+                    text = btnLabel,
                     icon = Icons.Rounded.ArrowDownward,
-                    enabled = extractedUrl != null && !isDownloading,
+                    enabled = extractedUrls.isNotEmpty() && !isDownloading,
                     loading = isDownloading,
-                    containerColor = detectedPlatform?.accentColor ?: colors.accent,
+                    containerColor = primaryPlatform?.accentColor ?: colors.accent,
                     onClick = onDownload,
                     modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        // Media Preview Card
+        // Storage Destination Quick Row
+        IosGlassCard(
+            cornerRadius = 18.dp,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.clickable(enabled = !isDownloading, onClick = onPickFolder)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.accent.copy(alpha = 0.14f),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Folder Khusus Penyimpanan",
+                        color = colors.labelPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = destinationLabel,
+                        color = colors.labelSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.labelTertiary
+                )
+            }
+        }
+
+        // Thumbnail Previews (before download)
         AnimatedVisibility(
-            visible = preview != null,
+            visible = previews.isNotEmpty() && batchQueue.isEmpty(),
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
-            preview?.let { item ->
-                IosGlassCard(contentPadding = PaddingValues(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (!item.thumbnailUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = item.thumbnailUrl,
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .width(96.dp)
-                                    .aspectRatio(16f / 10f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.pillBackground)
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "PRATINJAU THUMBNAIL (${previews.size})",
+                    color = colors.labelSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.7.sp
+                )
+                previews.forEach { item ->
+                    IosGlassCard(contentPadding = PaddingValues(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = item.title,
-                                color = colors.labelPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = buildString {
-                                    append(item.uploader)
-                                    if (item.durationSeconds > 0) {
-                                        append(" • ")
-                                        append(formatDuration(item.durationSeconds))
-                                    }
-                                },
-                                color = colors.labelSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(88.dp)
+                                    .aspectRatio(16f / 10f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.pillBackground),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!item.thumbnailUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = item.thumbnailUrl,
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Movie,
+                                        contentDescription = null,
+                                        tint = colors.labelTertiary
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    color = colors.labelPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(item.uploader)
+                                        if (item.durationSeconds > 0) {
+                                            append(" • ")
+                                            append(formatDuration(item.durationSeconds))
+                                        }
+                                    },
+                                    color = colors.labelSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Active Download Progress Card
+        // Batch Queue Progress & Results
         AnimatedVisibility(
-            visible = isDownloading,
+            visible = batchQueue.isNotEmpty(),
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
-            IosGlassCard {
+            val doneCount = batchQueue.count { it.status == BatchItemStatus.DONE }
+            val failedCount = batchQueue.count { it.status == BatchItemStatus.FAILED }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
-                        Text(
-                            text = "Menyimpan media...",
-                            color = colors.labelPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (downloadEta > 0) {
-                                "${downloadProgress.toInt()}% • Sisa ${downloadEta}d"
-                            } else {
-                                "${downloadProgress.toInt()}% • Memproses"
-                            },
-                            color = colors.labelSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.destructive.copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onCancel)
-                    ) {
-                        Text(
-                            text = "Batal",
-                            color = colors.destructive,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                    Text(
+                        text = "ANTREAN UNDUHAN ($doneCount/${batchQueue.size})",
+                        color = colors.labelSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.7.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isDownloading) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.destructive.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onCancel)
+                            ) {
+                                Text(
+                                    text = "Batal",
+                                    color = colors.destructive,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        } else if (failedCount > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.accent.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onRetryFailed)
+                            ) {
+                                Text(
+                                    text = "Coba Lagi ($failedCount)",
+                                    color = colors.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                LinearProgressIndicator(
-                    progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(CircleShape),
-                    color = detectedPlatform?.accentColor ?: colors.accent,
-                    trackColor = colors.pillBackground,
-                    strokeCap = StrokeCap.Round
-                )
+
+                batchQueue.forEach { item ->
+                    BatchQueueCard(
+                        item = item,
+                        videoImageLoader = videoImageLoader,
+                        onOpenItem = onOpenItem,
+                        onShareItem = onShareItem
+                    )
+                }
             }
         }
 
@@ -883,70 +1285,164 @@ private fun DownloadTabContent(
                 }
             }
         }
+    }
+}
 
-        // Download Success Card
-        AnimatedVisibility(
-            visible = lastSavedItem != null && !isDownloading,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
+@Composable
+private fun BatchQueueCard(
+    item: BatchDownloadItem,
+    videoImageLoader: ImageLoader,
+    onOpenItem: (SavedMediaItem) -> Unit,
+    onShareItem: (SavedMediaItem) -> Unit
+) {
+    val colors = LocalIosColors.current
+    val context = LocalContext.current
+
+    IosGlassCard(contentPadding = PaddingValues(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            lastSavedItem?.let { item ->
-                val context = LocalContext.current
-                IosGlassCard(contentPadding = PaddingValues(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
+            // Thumbnail Preview (Remote thumbnail OR local video frame)
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.pillBackground),
+                contentAlignment = Alignment.Center
+            ) {
+                val thumbUrl = item.preview?.thumbnailUrl
+                val savedUri = item.savedItem?.contentUri
+                when {
+                    savedUri != null && item.savedItem.isAudio.not() -> {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(savedUri)
+                                .build(),
+                            imageLoader = videoImageLoader,
                             contentDescription = null,
-                            tint = colors.success,
-                            modifier = Modifier.size(26.dp)
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Tersimpan ke Galeri",
-                                color = colors.labelPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "${item.title} • ${Formatter.formatShortFileSize(context, item.sizeBytes)}",
-                                color = colors.labelSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.accent,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onOpenItem(item) }
-                        ) {
-                            Text(
-                                text = "Buka",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { onShareItem(item) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = "Bagikan",
-                                tint = colors.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    }
+                    !thumbUrl.isNullOrBlank() -> {
+                        AsyncImage(
+                            model = thumbUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Movie,
+                            contentDescription = null,
+                            tint = item.platform.accentColor,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
                 }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = item.savedItem?.title ?: item.preview?.title ?: item.url,
+                    color = colors.labelPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                when (item.status) {
+                    BatchItemStatus.QUEUED -> {
+                        Text(
+                            text = "${item.platform.displayName} • Menunggu antrean",
+                            color = colors.labelSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    BatchItemStatus.DOWNLOADING -> {
+                        Text(
+                            text = "${item.progress.toInt()}% • ${item.methodUsed.ifBlank { "Memproses..." }}",
+                            color = colors.accent,
+                            fontSize = 11.sp
+                        )
+                        LinearProgressIndicator(
+                            progress = { (item.progress / 100f).coerceIn(0.05f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape),
+                            color = item.platform.accentColor,
+                            trackColor = colors.pillBackground,
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                    BatchItemStatus.DONE -> {
+                        val saved = item.savedItem
+                        Text(
+                            text = if (saved != null) {
+                                "Tersimpan (${Formatter.formatShortFileSize(context, saved.sizeBytes)}) • ${saved.folderLabel}"
+                            } else "Selesai",
+                            color = colors.success,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BatchItemStatus.FAILED -> {
+                        Text(
+                            text = item.error ?: "Gagal mengunduh",
+                            color = colors.destructive,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (item.status == BatchItemStatus.DONE && item.savedItem != null) {
+                IconButton(
+                    onClick = { onOpenItem(item.savedItem) },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Buka",
+                        tint = colors.accent
+                    )
+                }
+                IconButton(
+                    onClick = { onShareItem(item.savedItem) },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Bagikan",
+                        tint = colors.labelSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else if (item.status == BatchItemStatus.DONE) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = colors.success,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else if (item.status == BatchItemStatus.FAILED) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = colors.destructive,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -955,6 +1451,7 @@ private fun DownloadTabContent(
 @Composable
 private fun HistoryTabContent(
     items: List<SavedMediaItem>,
+    videoImageLoader: ImageLoader,
     onOpen: (SavedMediaItem) -> Unit,
     onShare: (SavedMediaItem) -> Unit,
     onDelete: (SavedMediaItem) -> Unit
@@ -995,7 +1492,7 @@ private fun HistoryTabContent(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Video atau audio yang kamu unduh akan tampil otomatis di sini.",
+                    text = "Video atau audio yang kamu unduh akan tampil otomatis dengan preview thumbnail di sini.",
                     color = colors.labelSecondary,
                     fontSize = 13.sp
                 )
@@ -1009,10 +1506,10 @@ private fun HistoryTabContent(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(items, key = { it.id }) { item ->
+        items(items, key = { "${it.id}_${it.contentUri}" }) { item ->
             IosGlassCard(
                 cornerRadius = 20.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.clickable { onOpen(item) }
             ) {
                 Row(
@@ -1020,18 +1517,45 @@ private fun HistoryTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.accent.copy(alpha = 0.14f),
-                        modifier = Modifier.size(44.dp)
+                    // Video Frame Thumbnail Preview
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        if (item.isAudio) {
                             Icon(
-                                imageVector = if (item.isAudio) Icons.Rounded.AudioFile else Icons.Rounded.PlayArrow,
+                                imageVector = Icons.Rounded.AudioFile,
                                 contentDescription = null,
                                 tint = colors.accent,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(24.dp)
                             )
+                        } else {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(item.contentUri)
+                                    .build(),
+                                imageLoader = videoImageLoader,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
 
@@ -1052,28 +1576,35 @@ private fun HistoryTabContent(
                             color = colors.labelSecondary,
                             fontSize = 12.sp
                         )
+                        Text(
+                            text = item.folderLabel,
+                            color = colors.labelTertiary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     IconButton(
                         onClick = { onShare(item) },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
                             contentDescription = "Bagikan",
                             tint = colors.accent,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     IconButton(
                         onClick = { onDelete(item) },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = "Hapus",
                             tint = colors.destructive,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -1114,13 +1645,16 @@ private fun formatDuration(totalSeconds: Int): String {
 private fun friendlyError(raw: String?): String {
     val msg = raw.orEmpty()
     return when {
+        msg.contains("Login IG", ignoreCase = true) -> msg
+        msg.contains("not available to everyone", ignoreCase = true) ||
+            msg.contains("Private", ignoreCase = true) ||
+            msg.contains("login", ignoreCase = true) ->
+            "Konten dibatasi Instagram. Buka Pengaturan -> Login IG (Cookies) lalu coba unduh lagi."
         msg.contains("Unsupported URL", ignoreCase = true) ->
             "Link ini belum didukung atau bukan halaman video publik."
-        msg.contains("Private", ignoreCase = true) || msg.contains("login", ignoreCase = true) ->
-            "Konten privat atau memerlukan login tidak dapat diunduh."
         msg.contains("Unable to resolve host", ignoreCase = true) ->
             "Tidak ada koneksi internet. Periksa jaringan kamu."
         msg.isBlank() -> "Gagal memproses link. Coba perbarui engine di Pengaturan."
-        else -> msg.lines().lastOrNull { it.isNotBlank() }?.take(140) ?: msg.take(140)
+        else -> msg.lines().lastOrNull { it.isNotBlank() }?.take(160) ?: msg.take(160)
     }
 }
