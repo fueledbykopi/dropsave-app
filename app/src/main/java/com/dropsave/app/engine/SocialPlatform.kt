@@ -77,11 +77,16 @@ enum class SocialPlatform(
 
 enum class DownloadQuality(
     val label: String,
-    val isAudioOnly: Boolean = false
+    val isAudioOnly: Boolean = false,
+    val targetShortSide: Int? = null,
+    val targetFps: Int? = null,
+    val crf: Int = 28,
+    val audioBitrate: String = "32k"
 ) {
-    BEST("Terbaik"),
-    HD_1080("1080p"),
+    BEST("Asli"),
     HD_720("720p"),
+    SD_480("480p", targetShortSide = 480, targetFps = 15, crf = 28, audioBitrate = "32k"),
+    LOW_360("360p", targetShortSide = 360, targetFps = 12, crf = 32, audioBitrate = "24k"),
     AUDIO_MP3("MP3", isAudioOnly = true)
 }
 

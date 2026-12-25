@@ -106,7 +106,6 @@ import com.dropsave.app.engine.MediaPreview
 import com.dropsave.app.engine.SavedMediaItem
 import com.dropsave.app.engine.SocialPlatform
 import com.dropsave.app.engine.StorageHelper
-import com.dropsave.app.ui.components.InstagramLoginDialog
 import com.dropsave.app.ui.components.IosFloatingTabBar
 import com.dropsave.app.ui.components.IosGlassCard
 import com.dropsave.app.ui.components.IosPrimaryButton
@@ -189,7 +188,6 @@ fun DropSaveScreen(
     var savedHistory by remember { mutableStateOf<List<SavedMediaItem>>(emptyList()) }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showIgLoginDialog by remember { mutableStateOf(false) }
     var isUpdatingEngine by remember { mutableStateOf(false) }
     var engineUpdateMessage by remember { mutableStateOf<String?>(null) }
 
@@ -198,6 +196,17 @@ fun DropSaveScreen(
     var destinationLabel by remember { mutableStateOf(StorageHelper.getDisplayDestination(context)) }
     var hasCustomTree by remember { mutableStateOf(StorageHelper.getCustomTreeUri(context) != null) }
     var showFirstTimeFolderCard by remember { mutableStateOf(!StorageHelper.hasSeenStoragePrompt(context)) }
+
+    val igLoginLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        hasIgCookies = CookieHelper.hasInstagramCookies(context)
+    }
+
+    fun openIgLoginActivity() {
+        showSettingsSheet = false
+        igLoginLauncher.launch(Intent(context, InstagramLoginActivity::class.java))
+    }
 
     val extractedUrls = remember(urlText) { SocialPlatform.extractAllUrls(urlText) }
     val primaryPlatform = remember(extractedUrls) {
@@ -476,7 +485,7 @@ fun DropSaveScreen(
                         StorageHelper.markStoragePromptSeen(context)
                         showFirstTimeFolderCard = false
                     },
-                    onOpenIgLogin = { showIgLoginDialog = true },
+                    onOpenIgLogin = ::openIgLoginActivity,
                     onPreview = ::fetchPreviews,
                     onDownload = { startBatchDownload(extractedUrls) },
                     onRetryFailed = {
@@ -515,19 +524,6 @@ fun DropSaveScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
-        )
-    }
-
-    if (showIgLoginDialog) {
-        InstagramLoginDialog(
-            onDismiss = { showIgLoginDialog = false },
-            onSaved = { ok ->
-                hasIgCookies = CookieHelper.hasInstagramCookies(context)
-                showIgLoginDialog = false
-                if (!ok) {
-                    statusError = "Sesi Instagram belum terdeteksi. Pastikan sudah login dulu sebelum tekan Simpan Sesi."
-                }
-            }
         )
     }
 
@@ -681,13 +677,7 @@ fun DropSaveScreen(
                                 color = Color(0xFFE1306C).copy(alpha = 0.16f),
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable {
-                                        showSettingsSheet = false
-                                        scope.launch {
-                                            kotlinx.coroutines.delay(180)
-                                            showIgLoginDialog = true
-                                        }
-                                    }
+                                    .clickable { openIgLoginActivity() }
                             ) {
                                 Text(
                                     text = "Login IG",
@@ -1021,6 +1011,15 @@ private fun DownloadTabContent(
                 selected = selectedQuality,
                 onSelect = onQualitySelect
             )
+
+            if (selectedQuality.targetShortSide != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Mode Hemat: otomatis turunkan video ke ${selectedQuality.targetShortSide}p (${selectedQuality.targetFps}fps, audio ${selectedQuality.audioBitrate} mono)",
+                    color = colors.accent,
+                    fontSize = 11.sp
+                )
+            }
 
             Spacer(Modifier.height(16.dp))
 

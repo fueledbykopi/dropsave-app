@@ -110,7 +110,8 @@ object DownloadEngine {
                     onProgress = onProgress
                 )
                 findDownloadedFile(tempDir)?.let { file ->
-                    return@withContext StorageHelper.saveMediaToUserStorage(context, file, quality.isAudioOnly, platform)
+                    val finalFile = compressIfNeeded(file, quality, tempDir, processId, onMethodChange)
+                    return@withContext StorageHelper.saveMediaToUserStorage(context, finalFile, quality.isAudioOnly, platform)
                 }
             } catch (e: Exception) {
                 if (isCancelledError(e)) throw e
@@ -134,10 +135,10 @@ object DownloadEngine {
                             onProgress = { pct -> onProgress(pct, 0L, extracted.methodLabel) }
                         )
 
-                        val finalFile = if (quality.isAudioOnly) {
-                            convertToMp3ViaYtDlp(rawMp4, tempDir, processId) ?: rawMp4
-                        } else {
-                            rawMp4
+                        val finalFile = when {
+                            quality.isAudioOnly -> convertToMp3ViaYtDlp(rawMp4, tempDir, processId) ?: rawMp4
+                            quality.targetShortSide != null -> compressIfNeeded(rawMp4, quality, tempDir, processId, onMethodChange)
+                            else -> rawMp4
                         }
                         val isAudioOutput = finalFile.extension.equals("mp3", ignoreCase = true)
                         return@withContext StorageHelper.saveMediaToUserStorage(context, finalFile, isAudioOutput, platform)
@@ -166,7 +167,8 @@ object DownloadEngine {
                     onProgress = onProgress
                 )
                 findDownloadedFile(tempDir)?.let { file ->
-                    return@withContext StorageHelper.saveMediaToUserStorage(context, file, quality.isAudioOnly, platform)
+                    val finalFile = compressIfNeeded(file, quality, tempDir, processId, onMethodChange)
+                    return@withContext StorageHelper.saveMediaToUserStorage(context, finalFile, quality.isAudioOnly, platform)
                 }
             } catch (e: Exception) {
                 if (isCancelledError(e)) throw e
@@ -212,6 +214,7 @@ object DownloadEngine {
                 addOption("--add-header", "Referer:https://www.instagram.com/")
                 if (useCookies && CookieHelper.hasInstagramCookies(context)) {
                     addOption("--cookies", CookieHelper.getCookieFile(context).absolutePath)
+                    addOption("--sleep-requests", "1")
                 }
             }
 
@@ -230,10 +233,12 @@ object DownloadEngine {
                     when (quality) {
                         DownloadQuality.BEST ->
                             "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
-                        DownloadQuality.HD_1080 ->
-                            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best"
                         DownloadQuality.HD_720 ->
                             "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best"
+                        DownloadQuality.SD_480 ->
+                            "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best[height<=480]/best"
+                        DownloadQuality.LOW_360 ->
+                            "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360][ext=mp4]/best[height<=360]/best"
                         DownloadQuality.AUDIO_MP3 -> "bestaudio/best"
                     }
                 }
@@ -245,6 +250,50 @@ object DownloadEngine {
         YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
             val clamped = if (progress < 0f) 0f else progress.coerceIn(0f, 100f)
             onProgress(clamped, etaInSeconds, line)
+        }
+    }
+
+    private fun compressIfNeeded(
+        sourceFile: File,
+        quality: DownloadQuality,
+        tempDir: File,
+        processId: String,
+        onMethodChange: (String) -> Unit
+    ): File {
+        val res = quality.targetShortSide ?: return sourceFile
+        val fps = quality.targetFps ?: 15
+        onMethodChange("Menurunkan kualitas ke ${res}p (${fps}fps)...")
+
+        val baseName = sourceFile.nameWithoutExtension
+        val stagedMov = File(tempDir, "${baseName}_src.mov")
+        val outTemplate = File(tempDir, "${baseName}_${res}p.%(ext)s").absolutePath
+        val expectedOut = File(tempDir, "${baseName}_${res}p.mp4")
+
+        return try {
+            if (!sourceFile.renameTo(stagedMov)) {
+                sourceFile.copyTo(stagedMov, overwrite = true)
+            }
+            val scaleExpr = "scale='if(gte(iw,ih),-2,trunc(min(iw,$res)/2)*2)':'if(gte(iw,ih),trunc(min(ih,$res)/2)*2,-2)',fps=$fps"
+            val ffArgs = "-vf $scaleExpr -c:v libx264 -preset veryfast -crf ${quality.crf} -pix_fmt yuv420p -c:a aac -ac 1 -ar 16000 -b:a ${quality.audioBitrate} -movflags +faststart"
+
+            val req = YoutubeDLRequest(stagedMov.toURI().toString()).apply {
+                addOption("--enable-file-urls")
+                addOption("--recode-video", "mp4")
+                addOption("--postprocessor-args", "VideoConvertor+ffmpeg_o:$ffArgs")
+                addOption("-o", outTemplate)
+            }
+            YoutubeDL.getInstance().execute(req, "${processId}_cmp")
+            if (expectedOut.exists() && expectedOut.length() > 10_000L) {
+                stagedMov.delete()
+                expectedOut
+            } else {
+                // Fallback safely to original file if ffmpeg compression failed
+                if (stagedMov.exists() && !sourceFile.exists()) stagedMov.renameTo(sourceFile)
+                sourceFile
+            }
+        } catch (_: Exception) {
+            if (stagedMov.exists() && !sourceFile.exists()) stagedMov.renameTo(sourceFile)
+            sourceFile
         }
     }
 
