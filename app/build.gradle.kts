@@ -12,22 +12,18 @@ android {
         applicationId = "com.dropsave.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
-    }
+        versionCode = 2
+        versionName = "1.0.1"
 
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
+        ndk {
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            excludes += listOf("lib/armeabi-v7a/**", "lib/armeabi/**", "lib/x86/**", "lib/x86_64/**")
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
