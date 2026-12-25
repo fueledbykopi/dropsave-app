@@ -77,7 +77,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.0-{0}', github.run_number) }}
-          name: DropSave ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.0-{0}', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.1-{0}', github.run_number) }}
+          name: DropSave ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.1-{0}', github.run_number) }}
           files: DropSave-release.apk
           generate_release_notes: true

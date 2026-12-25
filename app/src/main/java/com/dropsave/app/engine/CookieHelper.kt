@@ -24,9 +24,22 @@ object CookieHelper {
 
     fun syncFromWebView(context: Context): Boolean {
         val cm = CookieManager.getInstance()
-        val raw = cm.getCookie("https://www.instagram.com").orEmpty()
-        if (raw.isBlank()) return false
+        cm.flush()
+        val cookieMap = linkedMapOf<String, String>()
+        listOf("https://www.instagram.com", "https://instagram.com", "https://m.instagram.com").forEach { url ->
+            cm.getCookie(url).orEmpty().split(";").forEach { part ->
+                val trimmed = part.trim()
+                val eqIdx = trimmed.indexOf('=')
+                if (eqIdx > 0) {
+                    val name = trimmed.substring(0, eqIdx).trim()
+                    val value = trimmed.substring(eqIdx + 1).trim()
+                    if (name.isNotEmpty()) cookieMap[name] = value
+                }
+            }
+        }
+        if (cookieMap.isEmpty()) return false
 
+        val raw = cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_IG_COOKIE_HEADER, raw)
@@ -34,19 +47,11 @@ object CookieHelper {
 
         val expiry = (System.currentTimeMillis() / 1000L) + 365L * 24L * 3600L
         val sb = StringBuilder("# Netscape HTTP Cookie File\n")
-        raw.split(";").forEach { part ->
-            val trimmed = part.trim()
-            val eqIdx = trimmed.indexOf('=')
-            if (eqIdx > 0) {
-                val name = trimmed.substring(0, eqIdx).trim()
-                val value = trimmed.substring(eqIdx + 1).trim()
-                if (name.isNotEmpty()) {
-                    sb.append(".instagram.com\tTRUE\t/\tTRUE\t$expiry\t$name\t$value\n")
-                }
-            }
+        cookieMap.forEach { (name, value) ->
+            sb.append(".instagram.com\tTRUE\t/\tTRUE\t$expiry\t$name\t$value\n")
         }
         getCookieFile(context).writeText(sb.toString())
-        return raw.contains("sessionid")
+        return cookieMap.containsKey("sessionid")
     }
 
     fun clearInstagramCookies(context: Context) {

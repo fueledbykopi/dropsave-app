@@ -18,7 +18,20 @@ object StorageHelper {
     private const val PREF_NAME = "dropsave_prefs"
     private const val KEY_CUSTOM_TREE_URI = "custom_tree_uri"
     private const val KEY_CUSTOM_FOLDER_NAME = "custom_folder_name"
+    private const val KEY_STORAGE_PROMPT_SEEN = "storage_prompt_seen"
     const val DEFAULT_FOLDER_NAME = "DropSave"
+
+    fun hasSeenStoragePrompt(context: Context): Boolean {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_STORAGE_PROMPT_SEEN, false)
+    }
+
+    fun markStoragePromptSeen(context: Context) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_STORAGE_PROMPT_SEEN, true)
+            .apply()
+    }
 
     fun getCustomFolderName(context: Context): String {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)

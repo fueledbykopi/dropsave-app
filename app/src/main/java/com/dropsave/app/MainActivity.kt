@@ -197,6 +197,7 @@ fun DropSaveScreen(
     var customFolderName by remember { mutableStateOf(StorageHelper.getCustomFolderName(context)) }
     var destinationLabel by remember { mutableStateOf(StorageHelper.getDisplayDestination(context)) }
     var hasCustomTree by remember { mutableStateOf(StorageHelper.getCustomTreeUri(context) != null) }
+    var showFirstTimeFolderCard by remember { mutableStateOf(!StorageHelper.hasSeenStoragePrompt(context)) }
 
     val extractedUrls = remember(urlText) { SocialPlatform.extractAllUrls(urlText) }
     val primaryPlatform = remember(extractedUrls) {
@@ -217,7 +218,9 @@ fun DropSaveScreen(
     ) { treeUri ->
         if (treeUri != null) {
             StorageHelper.setCustomTreeUri(context, treeUri)
+            StorageHelper.markStoragePromptSeen(context)
             hasCustomTree = true
+            showFirstTimeFolderCard = false
             destinationLabel = StorageHelper.getDisplayDestination(context)
         }
     }
@@ -459,6 +462,7 @@ fun DropSaveScreen(
                     selectedQuality = selectedQuality,
                     onQualitySelect = { selectedQuality = it },
                     destinationLabel = destinationLabel,
+                    showFirstTimeFolderCard = showFirstTimeFolderCard,
                     hasIgCookies = hasIgCookies,
                     previews = previews,
                     isFetchingPreview = isFetchingPreview,
@@ -468,6 +472,10 @@ fun DropSaveScreen(
                     videoImageLoader = videoImageLoader,
                     onPaste = ::pasteFromClipboard,
                     onPickFolder = { folderPickerLauncher.launch(null) },
+                    onDismissFolderCard = {
+                        StorageHelper.markStoragePromptSeen(context)
+                        showFirstTimeFolderCard = false
+                    },
                     onOpenIgLogin = { showIgLoginDialog = true },
                     onPreview = ::fetchPreviews,
                     onDownload = { startBatchDownload(extractedUrls) },
@@ -675,7 +683,10 @@ fun DropSaveScreen(
                                     .clip(CircleShape)
                                     .clickable {
                                         showSettingsSheet = false
-                                        showIgLoginDialog = true
+                                        scope.launch {
+                                            kotlinx.coroutines.delay(180)
+                                            showIgLoginDialog = true
+                                        }
                                     }
                             ) {
                                 Text(
@@ -807,6 +818,7 @@ private fun DownloadTabContent(
     selectedQuality: DownloadQuality,
     onQualitySelect: (DownloadQuality) -> Unit,
     destinationLabel: String,
+    showFirstTimeFolderCard: Boolean,
     hasIgCookies: Boolean,
     previews: List<MediaPreview>,
     isFetchingPreview: Boolean,
@@ -816,6 +828,7 @@ private fun DownloadTabContent(
     videoImageLoader: ImageLoader,
     onPaste: () -> Unit,
     onPickFolder: () -> Unit,
+    onDismissFolderCard: () -> Unit,
     onOpenIgLogin: () -> Unit,
     onPreview: () -> Unit,
     onDownload: () -> Unit,
@@ -1063,51 +1076,63 @@ private fun DownloadTabContent(
             }
         }
 
-        // Storage Destination Quick Row
-        IosGlassCard(
-            cornerRadius = 18.dp,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            modifier = Modifier.clickable(enabled = !isDownloading, onClick = onPickFolder)
+        // Storage Destination Quick Row (hanya tampil sekali saat pertama kali buka)
+        AnimatedVisibility(
+            visible = showFirstTimeFolderCard,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            IosGlassCard(
+                cornerRadius = 18.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier.clickable(enabled = !isDownloading, onClick = onPickFolder)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.accent.copy(alpha = 0.14f),
-                    modifier = Modifier.size(34.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.accent.copy(alpha = 0.14f),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Folder Khusus Penyimpanan",
+                            color = colors.labelPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = destinationLabel,
+                            color = colors.labelSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismissFolderCard,
+                        modifier = Modifier.size(28.dp)
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.FolderOpen,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Tutup",
+                            tint = colors.labelTertiary,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Folder Khusus Penyimpanan",
-                        color = colors.labelPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = destinationLabel,
-                        color = colors.labelSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.labelTertiary
-                )
             }
         }
 
