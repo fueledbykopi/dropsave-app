@@ -203,6 +203,91 @@ fun DropSaveScreen(
         hasIgCookies = CookieHelper.hasInstagramCookies(context)
     }
 
+    val webFallbackLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        val directUrl = data?.getStringExtra(WebFallbackActivity.EXTRA_DOWNLOAD_URL).orEmpty()
+        val origUrl = data?.getStringExtra(WebFallbackActivity.EXTRA_TARGET_URL).orEmpty()
+        val itemId = data?.getStringExtra(WebFallbackActivity.EXTRA_ITEM_ID).orEmpty()
+        val ua = data?.getStringExtra(WebFallbackActivity.EXTRA_USER_AGENT)
+        val cookies = data?.getStringExtra(WebFallbackActivity.EXTRA_COOKIES).orEmpty()
+
+        if (result.resultCode == android.app.Activity.RESULT_OK && directUrl.isNotBlank()) {
+            val targetId = itemId.ifBlank { UUID.randomUUID().toString() }
+            if (batchQueue.none { it.id == targetId }) {
+                batchQueue = listOf(
+                    BatchDownloadItem(
+                        id = targetId,
+                        url = origUrl.ifBlank { directUrl },
+                        platform = SocialPlatform.detect(origUrl.ifBlank { directUrl }),
+                        status = BatchItemStatus.DOWNLOADING,
+                        progress = 5f,
+                        methodUsed = "SnapSave / Web Fallback"
+                    )
+                ) + batchQueue
+            } else {
+                batchQueue = batchQueue.map {
+                    if (it.id == targetId) {
+                        it.copy(
+                            status = BatchItemStatus.DOWNLOADING,
+                            progress = 5f,
+                            error = null,
+                            methodUsed = "SnapSave / Web Fallback"
+                        )
+                    } else it
+                }
+            }
+
+            scope.launch {
+                isDownloading = true
+                try {
+                    val saved = DownloadEngine.downloadDirectUrl(
+                        context = context,
+                        directMediaUrl = directUrl,
+                        originalUrl = origUrl.ifBlank { directUrl },
+                        quality = selectedQuality,
+                        cookieHeader = cookies,
+                        userAgent = ua,
+                        processId = targetId,
+                        onMethodChange = { method ->
+                            batchQueue = batchQueue.map {
+                                if (it.id == targetId) it.copy(methodUsed = method) else it
+                            }
+                        },
+                        onProgress = { prog, _, _ ->
+                            batchQueue = batchQueue.map {
+                                if (it.id == targetId) it.copy(progress = prog) else it
+                            }
+                        }
+                    )
+                    batchQueue = batchQueue.map {
+                        if (it.id == targetId) {
+                            it.copy(status = BatchItemStatus.DONE, progress = 100f, savedItem = saved, error = null)
+                        } else it
+                    }
+                    refreshHistory()
+                } catch (e: Exception) {
+                    batchQueue = batchQueue.map {
+                        if (it.id == targetId) {
+                            it.copy(status = BatchItemStatus.FAILED, error = friendlyError(e.message))
+                        } else it
+                    }
+                } finally {
+                    isDownloading = false
+                }
+            }
+        }
+    }
+
+    fun openWebFallback(itemId: String, targetUrl: String) {
+        val intent = Intent(context, WebFallbackActivity::class.java).apply {
+            putExtra(WebFallbackActivity.EXTRA_ITEM_ID, itemId)
+            putExtra(WebFallbackActivity.EXTRA_TARGET_URL, targetUrl)
+        }
+        webFallbackLauncher.launch(intent)
+    }
+
     fun openIgLoginActivity() {
         showSettingsSheet = false
         igLoginLauncher.launch(Intent(context, InstagramLoginActivity::class.java))
@@ -486,6 +571,7 @@ fun DropSaveScreen(
                         showFirstTimeFolderCard = false
                     },
                     onOpenIgLogin = ::openIgLoginActivity,
+                    onOpenWebFallback = ::openWebFallback,
                     onPreview = ::fetchPreviews,
                     onDownload = { startBatchDownload(extractedUrls) },
                     onRetryFailed = {
@@ -820,6 +906,7 @@ private fun DownloadTabContent(
     onPickFolder: () -> Unit,
     onDismissFolderCard: () -> Unit,
     onOpenIgLogin: () -> Unit,
+    onOpenWebFallback: (itemId: String, targetUrl: String) -> Unit,
     onPreview: () -> Unit,
     onDownload: () -> Unit,
     onRetryFailed: () -> Unit,
@@ -962,6 +1049,27 @@ private fun DownloadTabContent(
                             color = colors.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (extractedUrls.any { SocialPlatform.detect(it) == SocialPlatform.INSTAGRAM }) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF0A84FF).copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                val firstIg = extractedUrls.first { SocialPlatform.detect(it) == SocialPlatform.INSTAGRAM }
+                                onOpenWebFallback("", firstIg)
+                            }
+                    ) {
+                        Text(
+                            text = "SnapSave",
+                            color = Color(0xFF0A84FF),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
                 }
@@ -1275,7 +1383,8 @@ private fun DownloadTabContent(
                         item = item,
                         videoImageLoader = videoImageLoader,
                         onOpenItem = onOpenItem,
-                        onShareItem = onShareItem
+                        onShareItem = onShareItem,
+                        onWebFallback = { onOpenWebFallback(item.id, item.url) }
                     )
                 }
             }
@@ -1317,7 +1426,8 @@ private fun BatchQueueCard(
     item: BatchDownloadItem,
     videoImageLoader: ImageLoader,
     onOpenItem: (SavedMediaItem) -> Unit,
-    onShareItem: (SavedMediaItem) -> Unit
+    onShareItem: (SavedMediaItem) -> Unit,
+    onWebFallback: () -> Unit
 ) {
     val colors = LocalIosColors.current
     val context = LocalContext.current
@@ -1427,6 +1537,22 @@ private fun BatchQueueCard(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(Modifier.height(4.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.accent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onWebFallback)
+                        ) {
+                            Text(
+                                text = "Unduh via SnapSave / Web",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
             }

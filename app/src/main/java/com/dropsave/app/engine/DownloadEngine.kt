@@ -179,10 +179,61 @@ object DownloadEngine {
             val combined = errors.joinToString(" | ")
             if (platform == SocialPlatform.INSTAGRAM && !hasIgCookies) {
                 throw IllegalStateException(
-                    "Instagram membatasi konten ini. Buka Pengaturan -> Login IG (Cookies) agar bisa diunduh. ($combined)"
+                    "Instagram membatasi akses langsung. Tap 'Unduh via SnapSave' di bawah atau Login IG. ($combined)"
                 )
             }
-            throw IllegalStateException("Semua metode gagal: $combined")
+            throw IllegalStateException("Gagal otomatis. Coba tap 'Unduh via SnapSave'. ($combined)")
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Unduh langsung dari URL video hasil tangkapan Web Fallback (SnapSave / FastDL / SSSInstagram),
+     * lalu otomatis kompres (480p / 360p / MP3) jika dipilih dan simpan ke folder khusus pengguna.
+     */
+    suspend fun downloadDirectUrl(
+        context: Context,
+        directMediaUrl: String,
+        originalUrl: String,
+        quality: DownloadQuality,
+        cookieHeader: String,
+        userAgent: String?,
+        processId: String,
+        onMethodChange: (String) -> Unit = {},
+        onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit
+    ): SavedMediaItem = withContext(Dispatchers.IO) {
+        val platform = SocialPlatform.detect(originalUrl)
+        val tempDir = File(context.cacheDir, "dl_web_$processId").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        try {
+            onMethodChange("Mengunduh dari Web Fallback...")
+            val shortcode = SocialPlatform.extractInstagramShortcode(originalUrl)
+                ?: System.currentTimeMillis().toString()
+            val rawMp4 = File(tempDir, "${platform.folderSlug}_${shortcode}.mp4")
+            InstagramFallbackExtractor.downloadDirectStream(
+                videoUrl = directMediaUrl,
+                destFile = rawMp4,
+                cookieHeader = cookieHeader,
+                customUserAgent = userAgent,
+                onProgress = { pct -> onProgress(pct, 0L, "Web Fallback") }
+            )
+
+            val finalFile = when {
+                quality.isAudioOnly -> {
+                    onMethodChange("Mengonversi ke MP3...")
+                    convertToMp3ViaYtDlp(rawMp4, tempDir, processId) ?: rawMp4
+                }
+                quality.targetShortSide != null -> {
+                    compressIfNeeded(rawMp4, quality, tempDir, processId, onMethodChange)
+                }
+                else -> rawMp4
+            }
+
+            val isAudioOutput = finalFile.extension.equals("mp3", ignoreCase = true)
+            StorageHelper.saveMediaToUserStorage(context, finalFile, isAudioOutput, platform)
         } finally {
             tempDir.deleteRecursively()
         }

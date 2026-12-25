@@ -285,17 +285,19 @@ object InstagramFallbackExtractor {
         videoUrl: String,
         destFile: File,
         cookieHeader: String,
+        customUserAgent: String? = null,
         onProgress: (Float) -> Unit
     ): File {
         var currentUrl = videoUrl
         var conn: HttpURLConnection? = null
-        repeat(5) {
+        val ua = customUserAgent?.takeIf { it.isNotBlank() } ?: DESKTOP_UA
+        repeat(6) {
             val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 15000
                 readTimeout = 30000
-                setRequestProperty("User-Agent", DESKTOP_UA)
-                setRequestProperty("Referer", "https://www.instagram.com/")
+                setRequestProperty("User-Agent", ua)
+                setRequestProperty("Referer", "https://snapsave.app/")
                 if (cookieHeader.isNotBlank()) {
                     setRequestProperty("Cookie", cookieHeader)
                 }
