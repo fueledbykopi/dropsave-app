@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="temp_downloads" path="." />
+    <files-path name="app_downloads" path="downloads/" />
+    <external-path name="external_movies" path="Movies/DropSave/" />
+    <external-path name="external_music" path="Music/DropSave/" />
+</paths>
