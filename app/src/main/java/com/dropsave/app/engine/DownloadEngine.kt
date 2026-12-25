@@ -25,7 +25,7 @@ object DownloadEngine {
 
     suspend fun fetchPreview(rawUrl: String): MediaPreview = withContext(Dispatchers.IO) {
         if (!ensureReady()) {
-            throw IllegalStateException("Engine belum siap. Coba buka ulang aplikasi.")
+            throw IllegalStateException("Engine belum siap: ${DropSaveApp.initError ?: "coba buka ulang aplikasi."}")
         }
         val cleanUrl = SocialPlatform.extractFirstUrl(rawUrl)
             ?: throw IllegalArgumentException("Link tidak valid")
@@ -49,7 +49,7 @@ object DownloadEngine {
         onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit
     ): SavedMediaItem = withContext(Dispatchers.IO) {
         if (!ensureReady()) {
-            throw IllegalStateException("Engine belum siap. Coba buka ulang aplikasi.")
+            throw IllegalStateException("Engine belum siap: ${DropSaveApp.initError ?: "coba buka ulang aplikasi."}")
         }
 
         val cleanUrl = SocialPlatform.extractFirstUrl(rawUrl)

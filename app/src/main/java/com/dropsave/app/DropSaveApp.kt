@@ -19,11 +19,17 @@ class DropSaveApp : Application() {
         appScope.launch {
             try {
                 YoutubeDL.getInstance().init(this@DropSaveApp)
-                FFmpeg.getInstance().init(this@DropSaveApp)
+                try {
+                    FFmpeg.getInstance().init(this@DropSaveApp)
+                } catch (ffmpegErr: Throwable) {
+                    Log.w(TAG, "FFmpeg init warning (continuing without ffmpeg merge)", ffmpegErr)
+                }
+                initError = null
                 engineReady.complete(true)
                 Log.i(TAG, "DropSave engine initialized")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to initialize engine", e)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to initialize engine", t)
+                initError = "${t.javaClass.simpleName}: ${t.message}"
                 engineReady.complete(false)
             }
         }
@@ -32,5 +38,7 @@ class DropSaveApp : Application() {
     companion object {
         private const val TAG = "DropSaveApp"
         val engineReady = CompletableDeferred<Boolean>()
+        @Volatile
+        var initError: String? = null
     }
 }
