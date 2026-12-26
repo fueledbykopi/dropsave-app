@@ -3,7 +3,12 @@ package com.dropsave.app
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -11,432 +16,328 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.dropsave.app.engine.CookieHelper
-import com.dropsave.app.ui.theme.DropSaveTheme
-import com.dropsave.app.ui.theme.LocalIosColors
+import com.dropsave.app.ui.NativePalette
+import com.dropsave.app.ui.NativeUi
 
 private const val IG_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
 
 class InstagramLoginActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContent {
-            DropSaveTheme {
-                InstagramLoginScreen(
-                    onClose = {
-                        setResult(Activity.RESULT_CANCELED)
-                        finish()
-                    },
-                    onSavedSuccess = {
-                        setResult(Activity.RESULT_OK)
-                        finish()
-                    }
-                )
-            }
-        }
-    }
-}
 
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun InstagramLoginScreen(
-    onClose: () -> Unit,
-    onSavedSuccess: () -> Unit
-) {
-    val context = LocalContext.current
-    val colors = LocalIosColors.current
+    private lateinit var palette: NativePalette
+    private var webView: WebView? = null
+    private lateinit var progressBar: ProgressBar
+    private lateinit var subtitleTv: TextView
+    private lateinit var saveSessionBtn: TextView
+    private lateinit var statusBanner: TextView
+    private lateinit var webTabBtn: TextView
+    private lateinit var manualTabBtn: TextView
+    private lateinit var webContainer: LinearLayout
+    private lateinit var manualContainer: LinearLayout
+    private lateinit var manualInput: EditText
+    private var activeTab = 0
+    private var sessionDetected = false
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = WebView, 1 = Manual Cookies
-    var loadProgress by remember { mutableIntStateOf(0) }
-    var isLoading by remember { mutableStateOf(true) }
-    var sessionDetected by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf<String?>(null) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    var manualCookieText by remember { mutableStateOf("") }
-
-    val cookieFilePicker = rememberLauncherForActivityResult(
+    private val cookieFilePicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
             }.getOrNull()?.let { content ->
-                manualCookieText = content
-                val ok = CookieHelper.saveManualCookies(context, content)
-                if (ok) {
-                    onSavedSuccess()
+                manualInput.setText(content)
+                if (CookieHelper.saveManualCookies(this, content)) {
+                    setResult(Activity.RESULT_OK)
+                    finish()
                 } else {
-                    statusMsg = "File terbaca, tapi belum ditemukan sessionid Instagram."
+                    showStatus("File terbaca, tapi belum ditemukan sessionid Instagram.")
                 }
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        // Header Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.glassSurface)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = colors.labelPrimary
-                    )
-                }
-                Column {
-                    Text(
-                        text = "Sesi Instagram",
-                        color = colors.labelPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (sessionDetected) {
-                            "Login terdeteksi! Tekan Simpan Sesi"
-                        } else {
-                            "Login IG agar konten terbatas tembus"
-                        },
-                        color = if (sessionDetected) colors.success else colors.labelSecondary,
-                        fontSize = 11.sp
-                    )
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        palette = NativeUi.palette(this)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(palette.bg)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        NativeUi.applyEdgeToEdge(this, root, palette)
+
+        // Header
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(palette.surface)
+            setPadding(NativeUi.dp(context, 10), NativeUi.dp(context, 10), NativeUi.dp(context, 10), NativeUi.dp(context, 8))
+        }
+
+        val backBtn = TextView(this).apply {
+            text = "←"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            background = NativeUi.rippleBg(context, palette.pill, 18)
+            setOnClickListener {
+                setResult(Activity.RESULT_CANCELED)
+                finish()
+            }
+        }
+        header.addView(backBtn, LinearLayout.LayoutParams(NativeUi.dp(this, 36), NativeUi.dp(this, 36)))
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(NativeUi.dp(context, 10), 0, NativeUi.dp(context, 8), 0)
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "Sesi Instagram"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+        })
+        subtitleTv = TextView(this).apply {
+            text = "Login IG agar konten terbatas tembus"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(palette.textSecondary)
+        }
+        titleCol.addView(subtitleTv)
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        saveSessionBtn = TextView(this).apply {
+            text = "Simpan Sesi"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = NativeUi.rippleBg(context, palette.accent, 16)
+            setPadding(NativeUi.dp(context, 12), NativeUi.dp(context, 7), NativeUi.dp(context, 12), NativeUi.dp(context, 7))
+            setOnClickListener {
+                if (CookieHelper.syncFromWebView(this@InstagramLoginActivity)) {
+                    setResult(Activity.RESULT_OK)
+                    finish()
+                } else {
+                    showStatus("Belum terdeteksi login. Masuk ke beranda IG dulu lalu tekan Simpan Sesi.")
                 }
             }
+        }
+        header.addView(saveSessionBtn)
+        root.addView(header)
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (activeTab == 0) {
-                    IconButton(
-                        onClick = { webViewRef?.reload() },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Muat ulang",
-                            tint = colors.labelSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = if (sessionDetected) colors.success else colors.accent,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                val ok = CookieHelper.syncFromWebView(context)
-                                if (ok) {
-                                    onSavedSuccess()
-                                } else {
-                                    statusMsg = "Belum terdeteksi login. Pastikan sudah masuk ke beranda IG lalu tekan Simpan Sesi lagi."
-                                }
-                            }
-                    ) {
-                        Text(
-                            text = "Simpan Sesi",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
+        // Tabs
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(palette.surface)
+            setPadding(NativeUi.dp(context, 12), 0, NativeUi.dp(context, 12), NativeUi.dp(context, 10))
+        }
+        webTabBtn = TextView(this).apply {
+            text = "Login WebView"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, NativeUi.dp(context, 8), 0, NativeUi.dp(context, 8))
+            setOnClickListener { switchTab(0) }
+        }
+        manualTabBtn = TextView(this).apply {
+            text = "Import / Cookies"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, NativeUi.dp(context, 8), 0, NativeUi.dp(context, 8))
+            setOnClickListener { switchTab(1) }
+        }
+        tabRow.addView(webTabBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        tabRow.addView(
+            manualTabBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = NativeUi.dp(this@InstagramLoginActivity, 8)
+            }
+        )
+        root.addView(tabRow)
+
+        statusBanner = TextView(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(palette.dangerSoft)
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(NativeUi.dp(context, 14), NativeUi.dp(context, 8), NativeUi.dp(context, 14), NativeUi.dp(context, 8))
+        }
+        root.addView(statusBanner)
+
+        // WebView Tab Container
+        webContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+        }
+        webContainer.addView(progressBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeUi.dp(this, 3)))
+
+        val wv = WebView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = false
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                userAgentString = IG_CHROME_UA
+            }
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(this, true)
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    progressBar.progress = newProgress
+                    progressBar.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
+                }
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val url = request?.url?.toString().orEmpty()
+                    return !url.startsWith("http://") && !url.startsWith("https://")
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    progressBar.visibility = View.VISIBLE
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    progressBar.visibility = View.GONE
+                    cm.flush()
+                    val c1 = cm.getCookie("https://www.instagram.com").orEmpty()
+                    val c2 = cm.getCookie("https://instagram.com").orEmpty()
+                    if (c1.contains("sessionid=") || c2.contains("sessionid=")) {
+                        sessionDetected = true
+                        subtitleTv.text = "Login terdeteksi! Tekan Simpan Sesi"
+                        subtitleTv.setTextColor(palette.success)
+                        saveSessionBtn.background = NativeUi.rippleBg(this@InstagramLoginActivity, palette.success, 16)
                     }
                 }
             }
         }
+        webView = wv
+        webContainer.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(webContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Mode Switcher (Login Web / Manual Cookies)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.glassSurface)
-                .padding(horizontal = 14.dp)
-                .padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf("Login WebView", "Import / Tempel Cookies").forEachIndexed { idx, label ->
-                val selected = activeTab == idx
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selected) colors.accent else colors.pillBackground,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            activeTab = idx
-                            statusMsg = null
-                        }
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (selected) Color.White else colors.labelSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+        // Manual Cookies Tab Container
+        manualContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(NativeUi.dp(context, 18), NativeUi.dp(context, 18), NativeUi.dp(context, 18), NativeUi.dp(context, 18))
+        }
+        manualContainer.addView(TextView(this).apply {
+            text = "Import file cookies.txt atau tempel sessionid Instagram langsung:"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(palette.textSecondary)
+        })
+
+        val pickFileBtn = TextView(this).apply {
+            text = "Pilih File cookies.txt dari Storage"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.accent)
+            gravity = Gravity.CENTER
+            background = NativeUi.rippleBg(context, palette.accentSoft, 12)
+            setPadding(0, NativeUi.dp(context, 12), 0, NativeUi.dp(context, 12))
+            setOnClickListener { cookieFilePicker.launch(arrayOf("text/*", "*/*")) }
+        }
+        manualContainer.addView(
+            pickFileBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(this@InstagramLoginActivity, 12)
+            }
+        )
+
+        manualInput = EditText(this).apply {
+            hint = "Tempel sessionid atau isi cookies.txt di sini..."
+            setHintTextColor(palette.textTertiary)
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.TOP or Gravity.START
+            background = NativeUi.roundedBg(context, palette.pill, 12)
+            setPadding(NativeUi.dp(context, 12), NativeUi.dp(context, 12), NativeUi.dp(context, 12), NativeUi.dp(context, 12))
+        }
+        manualContainer.addView(
+            manualInput,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeUi.dp(this, 160)).apply {
+                topMargin = NativeUi.dp(this@InstagramLoginActivity, 12)
+            }
+        )
+
+        val saveManualBtn = TextView(this).apply {
+            text = "Simpan Cookies"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = NativeUi.rippleBg(context, palette.accent, 14)
+            setPadding(0, NativeUi.dp(context, 13), 0, NativeUi.dp(context, 13))
+            setOnClickListener {
+                if (CookieHelper.saveManualCookies(this@InstagramLoginActivity, manualInput.text.toString())) {
+                    setResult(Activity.RESULT_OK)
+                    finish()
+                } else {
+                    showStatus("Format cookies/sessionid belum valid.")
                 }
             }
         }
-
-        if (statusMsg != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.destructive.copy(alpha = 0.16f))
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = statusMsg.orEmpty(),
-                    color = colors.labelPrimary,
-                    fontSize = 12.sp
-                )
+        manualContainer.addView(
+            saveManualBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(this@InstagramLoginActivity, 14)
             }
+        )
+        root.addView(manualContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        setContentView(root)
+        switchTab(0)
+        wv.loadUrl("https://www.instagram.com/accounts/login/")
+    }
+
+    private fun switchTab(tab: Int) {
+        activeTab = tab
+        statusBanner.visibility = View.GONE
+        webContainer.visibility = if (tab == 0) View.VISIBLE else View.GONE
+        manualContainer.visibility = if (tab == 1) View.VISIBLE else View.GONE
+        saveSessionBtn.visibility = if (tab == 0) View.VISIBLE else View.GONE
+
+        webTabBtn.background = NativeUi.rippleBg(this, if (tab == 0) palette.accent else palette.pill, 10)
+        webTabBtn.setTextColor(if (tab == 0) Color.WHITE else palette.textSecondary)
+        manualTabBtn.background = NativeUi.rippleBg(this, if (tab == 1) palette.accent else palette.pill, 10)
+        manualTabBtn.setTextColor(if (tab == 1) Color.WHITE else palette.textSecondary)
+    }
+
+    private fun showStatus(msg: String) {
+        statusBanner.text = msg
+        statusBanner.visibility = View.VISIBLE
+    }
+
+    override fun onDestroy() {
+        webView?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.clearHistory()
+            wv.clearCache(true)
+            wv.removeAllViews()
+            wv.destroy()
         }
-
-        if (activeTab == 0) {
-            if (isLoading && loadProgress < 100) {
-                LinearProgressIndicator(
-                    progress = { (loadProgress / 100f).coerceIn(0.05f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp),
-                    color = Color(0xFFE1306C),
-                    trackColor = colors.pillBackground
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(Color.White)
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            webViewRef = this
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                databaseEnabled = true
-                                javaScriptCanOpenWindowsAutomatically = true
-                                loadWithOverviewMode = true
-                                useWideViewPort = true
-                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                userAgentString = IG_CHROME_UA
-                            }
-
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
-                            cm.setAcceptThirdPartyCookies(this, true)
-
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress
-                                    if (newProgress >= 100) isLoading = false
-                                }
-                            }
-
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val url = request?.url?.toString().orEmpty()
-                                    if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                                        return true
-                                    }
-                                    return false
-                                }
-
-                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                    isLoading = true
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    isLoading = false
-                                    cm.flush()
-                                    val c1 = cm.getCookie("https://www.instagram.com").orEmpty()
-                                    val c2 = cm.getCookie("https://instagram.com").orEmpty()
-                                    if (c1.contains("sessionid=") || c2.contains("sessionid=")) {
-                                        sessionDetected = true
-                                    }
-                                }
-                            }
-
-                            loadUrl("https://www.instagram.com/accounts/login/")
-                        }
-                    }
-                )
-            }
-        } else {
-            // Manual / Import Cookies Tab (100% fallback jika WebView diblokir Meta)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(
-                    text = "Import file cookies.txt atau tempel sessionid Instagram langsung:",
-                    color = colors.labelSecondary,
-                    fontSize = 13.sp
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.accent.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { cookieFilePicker.launch(arrayOf("text/*", "*/*")) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.UploadFile,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.size(8.dp))
-                        Text(
-                            text = "Pilih File cookies.txt dari Storage",
-                            color = colors.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(160.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.pillBackground)
-                        .padding(14.dp)
-                ) {
-                    if (manualCookieText.isEmpty()) {
-                        Text(
-                            text = "Atau tempel nilai sessionid / isi cookies.txt di sini...",
-                            color = colors.labelTertiary,
-                            fontSize = 13.sp
-                        )
-                    }
-                    BasicTextField(
-                        value = manualCookieText,
-                        onValueChange = { manualCookieText = it },
-                        textStyle = TextStyle(color = colors.labelPrimary, fontSize = 13.sp),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.accent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable {
-                            val ok = CookieHelper.saveManualCookies(context, manualCookieText)
-                            if (ok) {
-                                onSavedSuccess()
-                            } else {
-                                statusMsg = "Format cookies/sessionid belum valid."
-                            }
-                        }
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 14.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Simpan Cookies",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-        }
+        webView = null
+        super.onDestroy()
     }
 }

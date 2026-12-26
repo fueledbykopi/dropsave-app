@@ -1,7 +1,6 @@
 package com.dropsave.app.engine
 
 import android.content.Context
-import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.dropsave.app.DropSaveApp
 import com.yausername.youtubedl_android.YoutubeDL
@@ -15,54 +14,22 @@ object DownloadEngine {
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-    suspend fun ensureReady(): Boolean = DropSaveApp.engineReady.await()
-
     suspend fun fetchPreview(context: Context, rawUrl: String): MediaPreview = withContext(Dispatchers.IO) {
         val cleanUrl = SocialPlatform.extractFirstUrl(rawUrl)
             ?: throw IllegalArgumentException("Link tidak valid")
         val platform = SocialPlatform.detect(cleanUrl)
 
-        // Untuk Instagram, coba fast preview (Embed/GraphQL/Mirror) dulu agar thumbnail cepat & tahan blokir
-        if (platform == SocialPlatform.INSTAGRAM) {
-            val fast = InstagramFallbackExtractor.fetchFastPreview(context, cleanUrl)
-            if (fast != null) return@withContext fast
-        }
+        // Lightweight HTTP preview first (zero yt-dlp RAM overhead)
+        InstagramFallbackExtractor.fetchFastPreview(context, cleanUrl)?.let { return@withContext it }
 
-        // Coba yt-dlp getInfo
-        if (ensureReady()) {
-            try {
-                val request = YoutubeDLRequest(cleanUrl).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-check-certificates")
-                    addOption("--user-agent", DESKTOP_UA)
-                    if (platform == SocialPlatform.INSTAGRAM && CookieHelper.hasInstagramCookies(context)) {
-                        addOption("--cookies", CookieHelper.getCookieFile(context).absolutePath)
-                    }
-                }
-                val info = YoutubeDL.getInstance().getInfo(request)
-                return@withContext MediaPreview(
-                    url = cleanUrl,
-                    title = info.title?.takeIf { it.isNotBlank() } ?: "Video ${platform.displayName}",
-                    uploader = info.uploader?.takeIf { it.isNotBlank() } ?: platform.displayName,
-                    thumbnailUrl = info.thumbnail,
-                    durationSeconds = info.duration,
-                    platform = platform
-                )
-            } catch (_: Exception) {
-                // Fall through to OpenGraph fallback
-            }
-        }
-
-        // Fallback terakhir: OpenGraph meta tags
-        InstagramFallbackExtractor.fetchFastPreview(context, cleanUrl)
-            ?: MediaPreview(
-                url = cleanUrl,
-                title = "Video ${platform.displayName}",
-                uploader = platform.displayName,
-                thumbnailUrl = null,
-                durationSeconds = 0,
-                platform = platform
-            )
+        MediaPreview(
+            url = cleanUrl,
+            title = "Video ${platform.displayName}",
+            uploader = platform.displayName,
+            thumbnailUrl = null,
+            durationSeconds = 0,
+            platform = platform
+        )
     }
 
     suspend fun download(
@@ -73,10 +40,6 @@ object DownloadEngine {
         onMethodChange: (String) -> Unit = {},
         onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit
     ): SavedMediaItem = withContext(Dispatchers.IO) {
-        if (!ensureReady()) {
-            throw IllegalStateException("Engine belum siap: ${DropSaveApp.initError ?: "coba buka ulang aplikasi."}")
-        }
-
         val initialUrl = SocialPlatform.extractFirstUrl(rawUrl)
             ?: throw IllegalArgumentException("Link tidak valid")
         val platform = SocialPlatform.detect(initialUrl)
@@ -93,9 +56,43 @@ object DownloadEngine {
 
         try {
             val errors = mutableListOf<String>()
-
-            // === STRATEGI 1: yt-dlp (dengan cookies jika IG sudah login + header lengkap) ===
             val hasIgCookies = platform == SocialPlatform.INSTAGRAM && CookieHelper.hasInstagramCookies(context)
+
+            // === STRATEGI 1 (KHUSUS INSTAGRAM): Native HTTP Multi-Extractor FIRST (Ultra-Low RAM!) ===
+            if (platform == SocialPlatform.INSTAGRAM) {
+                onMethodChange("IG Direct (Ringan)...")
+                try {
+                    val extracted = InstagramFallbackExtractor.extractAllStrategies(context, cleanUrl)
+                    if (extracted != null) {
+                        onMethodChange("Unduh via ${extracted.methodLabel}")
+                        val safeName = extracted.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(70)
+                        val rawMp4 = File(tempDir, "${safeName}.mp4")
+                        InstagramFallbackExtractor.downloadDirectStream(
+                            videoUrl = extracted.videoUrl,
+                            destFile = rawMp4,
+                            cookieHeader = CookieHelper.getCookieHeader(context),
+                            onProgress = { pct -> onProgress(pct, 0L, extracted.methodLabel) }
+                        )
+
+                        val finalFile = postProcessIfNeeded(context, rawMp4, quality, tempDir, processId, onMethodChange)
+                        val isAudioOutput = finalFile.extension.equals("mp3", ignoreCase = true)
+                        return@withContext StorageHelper.saveMediaToUserStorage(context, finalFile, isAudioOutput, platform)
+                    } else {
+                        errors.add("IG Direct: stream tidak ditemukan")
+                    }
+                } catch (e: Exception) {
+                    if (isCancelledError(e)) throw e
+                    errors.add("IG Direct: ${shortError(e)}")
+                    cleanTempDir(tempDir)
+                }
+            }
+
+            // === STRATEGI 2: yt-dlp (Lazy Init — hanya dimuat saat dibutuhkan) ===
+            onMethodChange(if (hasIgCookies) "yt-dlp + Cookies IG" else "Menyiapkan Engine...")
+            if (!DropSaveApp.ensureEngineReady(context)) {
+                throw IllegalStateException("Engine gagal dimuat: ${DropSaveApp.initError ?: "gunakan SnapSave"}")
+            }
+
             onMethodChange(if (hasIgCookies) "yt-dlp + Cookies IG" else "yt-dlp Utama")
             try {
                 runYtDlp(
@@ -110,7 +107,7 @@ object DownloadEngine {
                     onProgress = onProgress
                 )
                 findDownloadedFile(tempDir)?.let { file ->
-                    val finalFile = compressIfNeeded(file, quality, tempDir, processId, onMethodChange)
+                    val finalFile = compressIfNeeded(context, file, quality, tempDir, processId, onMethodChange)
                     return@withContext StorageHelper.saveMediaToUserStorage(context, finalFile, quality.isAudioOnly, platform)
                 }
             } catch (e: Exception) {
@@ -119,41 +116,8 @@ object DownloadEngine {
                 cleanTempDir(tempDir)
             }
 
-            // === STRATEGI 2 (KHUSUS INSTAGRAM): Multi-Extractor (Embed -> GraphQL -> Direct -> Mirror) ===
-            if (platform == SocialPlatform.INSTAGRAM) {
-                onMethodChange("IG Multi-Fallback (Embed/GraphQL/Mirror)")
-                try {
-                    val extracted = InstagramFallbackExtractor.extractAllStrategies(context, cleanUrl)
-                    if (extracted != null) {
-                        onMethodChange("Unduh via ${extracted.methodLabel}")
-                        val safeName = extracted.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(70)
-                        val rawMp4 = File(tempDir, "${safeName}.mp4")
-                        InstagramFallbackExtractor.downloadDirectStream(
-                            videoUrl = extracted.videoUrl,
-                            destFile = rawMp4,
-                            cookieHeader = CookieHelper.getCookieHeader(context),
-                            onProgress = { pct -> onProgress(pct, 0L, extracted.methodLabel) }
-                        )
-
-                        val finalFile = when {
-                            quality.isAudioOnly -> convertToMp3ViaYtDlp(rawMp4, tempDir, processId) ?: rawMp4
-                            quality.targetShortSide != null -> compressIfNeeded(rawMp4, quality, tempDir, processId, onMethodChange)
-                            else -> rawMp4
-                        }
-                        val isAudioOutput = finalFile.extension.equals("mp3", ignoreCase = true)
-                        return@withContext StorageHelper.saveMediaToUserStorage(context, finalFile, isAudioOutput, platform)
-                    } else {
-                        errors.add("IG Fallback: tidak menemukan stream video")
-                    }
-                } catch (e: Exception) {
-                    if (isCancelledError(e)) throw e
-                    errors.add("IG Fallback: ${shortError(e)}")
-                    cleanTempDir(tempDir)
-                }
-            }
-
             // === STRATEGI 3: yt-dlp Mode Kompatibilitas (IPv4 + Format Fleksibel) ===
-            onMethodChange("yt-dlp Mode Kompatibilitas")
+            onMethodChange("yt-dlp Kompatibilitas")
             try {
                 runYtDlp(
                     context = context,
@@ -167,7 +131,7 @@ object DownloadEngine {
                     onProgress = onProgress
                 )
                 findDownloadedFile(tempDir)?.let { file ->
-                    val finalFile = compressIfNeeded(file, quality, tempDir, processId, onMethodChange)
+                    val finalFile = compressIfNeeded(context, file, quality, tempDir, processId, onMethodChange)
                     return@withContext StorageHelper.saveMediaToUserStorage(context, finalFile, quality.isAudioOnly, platform)
                 }
             } catch (e: Exception) {
@@ -177,12 +141,12 @@ object DownloadEngine {
             }
 
             val combined = errors.joinToString(" | ")
-            if (platform == SocialPlatform.INSTAGRAM && !hasIgCookies) {
+            if (platform == SocialPlatform.INSTAGRAM) {
                 throw IllegalStateException(
-                    "Instagram membatasi akses langsung. Tap 'Unduh via SnapSave' di bawah atau Login IG. ($combined)"
+                    "Instagram membatasi unduhan langsung. Gunakan SnapSave di dalam aplikasi! ($combined)"
                 )
             }
-            throw IllegalStateException("Gagal otomatis. Coba tap 'Unduh via SnapSave'. ($combined)")
+            throw IllegalStateException("Gagal otomatis. Coba unduh via SnapSave. ($combined)")
         } finally {
             tempDir.deleteRecursively()
         }
@@ -190,7 +154,7 @@ object DownloadEngine {
 
     /**
      * Unduh langsung dari URL video hasil tangkapan Web Fallback (SnapSave / FastDL / SSSInstagram),
-     * lalu otomatis kompres (480p / 360p / MP3) jika dipilih dan simpan ke folder khusus pengguna.
+     * tanpa perlu memuat yt-dlp jika user memilih kualitas Asli/720p (0 MB overhead!).
      */
     suspend fun downloadDirectUrl(
         context: Context,
@@ -209,7 +173,7 @@ object DownloadEngine {
             mkdirs()
         }
         try {
-            onMethodChange("Mengunduh dari Web Fallback...")
+            onMethodChange("Mengunduh dari SnapSave...")
             val shortcode = SocialPlatform.extractInstagramShortcode(originalUrl)
                 ?: System.currentTimeMillis().toString()
             val rawMp4 = File(tempDir, "${platform.folderSlug}_${shortcode}.mp4")
@@ -218,24 +182,36 @@ object DownloadEngine {
                 destFile = rawMp4,
                 cookieHeader = cookieHeader,
                 customUserAgent = userAgent,
-                onProgress = { pct -> onProgress(pct, 0L, "Web Fallback") }
+                onProgress = { pct -> onProgress(pct, 0L, "SnapSave") }
             )
 
-            val finalFile = when {
-                quality.isAudioOnly -> {
-                    onMethodChange("Mengonversi ke MP3...")
-                    convertToMp3ViaYtDlp(rawMp4, tempDir, processId) ?: rawMp4
-                }
-                quality.targetShortSide != null -> {
-                    compressIfNeeded(rawMp4, quality, tempDir, processId, onMethodChange)
-                }
-                else -> rawMp4
-            }
-
+            val finalFile = postProcessIfNeeded(context, rawMp4, quality, tempDir, processId, onMethodChange)
             val isAudioOutput = finalFile.extension.equals("mp3", ignoreCase = true)
             StorageHelper.saveMediaToUserStorage(context, finalFile, isAudioOutput, platform)
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun postProcessIfNeeded(
+        context: Context,
+        rawMp4: File,
+        quality: DownloadQuality,
+        tempDir: File,
+        processId: String,
+        onMethodChange: (String) -> Unit
+    ): File {
+        return when {
+            quality.isAudioOnly -> {
+                onMethodChange("Mengonversi ke MP3...")
+                if (DropSaveApp.ensureEngineReady(context)) {
+                    convertToMp3ViaYtDlp(rawMp4, tempDir, processId) ?: rawMp4
+                } else rawMp4
+            }
+            quality.targetShortSide != null -> {
+                compressIfNeeded(context, rawMp4, quality, tempDir, processId, onMethodChange)
+            }
+            else -> rawMp4
         }
     }
 
@@ -304,7 +280,8 @@ object DownloadEngine {
         }
     }
 
-    private fun compressIfNeeded(
+    private suspend fun compressIfNeeded(
+        context: Context,
         sourceFile: File,
         quality: DownloadQuality,
         tempDir: File,
@@ -313,7 +290,8 @@ object DownloadEngine {
     ): File {
         val res = quality.targetShortSide ?: return sourceFile
         val fps = quality.targetFps ?: 15
-        onMethodChange("Menurunkan kualitas ke ${res}p (${fps}fps)...")
+        if (!DropSaveApp.ensureEngineReady(context)) return sourceFile
+        onMethodChange("Kompresi ke ${res}p (${fps}fps)...")
 
         val baseName = sourceFile.nameWithoutExtension
         val stagedMov = File(tempDir, "${baseName}_src.mov")
@@ -338,7 +316,6 @@ object DownloadEngine {
                 stagedMov.delete()
                 expectedOut
             } else {
-                // Fallback safely to original file if ffmpeg compression failed
                 if (stagedMov.exists() && !sourceFile.exists()) stagedMov.renameTo(sourceFile)
                 sourceFile
             }
@@ -392,8 +369,8 @@ object DownloadEngine {
     }
 
     suspend fun updateEngine(context: Context): String = withContext(Dispatchers.IO) {
-        if (!ensureReady()) {
-            return@withContext "Engine belum siap"
+        if (!DropSaveApp.ensureEngineReady(context)) {
+            return@withContext "Engine belum siap: ${DropSaveApp.initError ?: "error"}"
         }
         val status = YoutubeDL.getInstance().updateYoutubeDL(context)
         when (status) {

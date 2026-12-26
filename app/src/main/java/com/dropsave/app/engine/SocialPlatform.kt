@@ -1,23 +1,21 @@
 package com.dropsave.app.engine
 
-import androidx.compose.ui.graphics.Color
-
 enum class SocialPlatform(
     val displayName: String,
-    val accentColor: Color,
+    val accentColorInt: Int,
     val shortTag: String,
     val folderSlug: String
 ) {
-    TIKTOK("TikTok", Color(0xFFFF2D55), "TT", "TikTok"),
-    INSTAGRAM("Instagram", Color(0xFFE1306C), "IG", "Instagram"),
-    X("X / Twitter", Color(0xFF1D9BF0), "X", "Twitter_X"),
-    YOUTUBE("YouTube", Color(0xFFFF3B30), "YT", "YouTube"),
-    FACEBOOK("Facebook", Color(0xFF1877F2), "FB", "Facebook"),
-    THREADS("Threads", Color(0xFF636366), "TH", "Threads"),
-    REDDIT("Reddit", Color(0xFFFF5700), "RD", "Reddit"),
-    PINTEREST("Pinterest", Color(0xFFE60023), "PI", "Pinterest"),
-    TWITCH("Twitch", Color(0xFF9146FF), "TW", "Twitch"),
-    OTHER("Video Link", Color(0xFF007AFF), "WEB", "Lainnya");
+    TIKTOK("TikTok", 0xFFFF2D55.toInt(), "TT", "TikTok"),
+    INSTAGRAM("Instagram", 0xFFE1306C.toInt(), "IG", "Instagram"),
+    X("X / Twitter", 0xFF1D9BF0.toInt(), "X", "Twitter_X"),
+    YOUTUBE("YouTube", 0xFFFF3B30.toInt(), "YT", "YouTube"),
+    FACEBOOK("Facebook", 0xFF1877F2.toInt(), "FB", "Facebook"),
+    THREADS("Threads", 0xFF636366.toInt(), "TH", "Threads"),
+    REDDIT("Reddit", 0xFFFF5700.toInt(), "RD", "Reddit"),
+    PINTEREST("Pinterest", 0xFFE60023.toInt(), "PI", "Pinterest"),
+    TWITCH("Twitch", 0xFF9146FF.toInt(), "TW", "Twitch"),
+    OTHER("Video Link", 0xFF007AFF.toInt(), "WEB", "Lainnya");
 
     companion object {
         private val URL_REGEX = Regex("(https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)", RegexOption.IGNORE_CASE)

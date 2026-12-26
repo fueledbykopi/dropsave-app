@@ -1,138 +1,192 @@
 package com.dropsave.app
 
 import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.format.Formatter
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil.ImageLoader
-import coil.compose.AsyncImage
-import coil.decode.VideoFrameDecoder
-import coil.request.ImageRequest
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.dropsave.app.engine.BatchDownloadItem
 import com.dropsave.app.engine.BatchItemStatus
 import com.dropsave.app.engine.CookieHelper
 import com.dropsave.app.engine.DownloadEngine
 import com.dropsave.app.engine.DownloadQuality
-import com.dropsave.app.engine.MediaPreview
 import com.dropsave.app.engine.SavedMediaItem
 import com.dropsave.app.engine.SocialPlatform
 import com.dropsave.app.engine.StorageHelper
-import com.dropsave.app.ui.components.IosFloatingTabBar
-import com.dropsave.app.ui.components.IosGlassCard
-import com.dropsave.app.ui.components.IosPrimaryButton
-import com.dropsave.app.ui.components.IosQualitySegmentedControl
-import com.dropsave.app.ui.components.PlatformChipsRow
-import com.dropsave.app.ui.theme.DropSaveTheme
-import com.dropsave.app.ui.theme.LocalIosColors
+import com.dropsave.app.ui.NativePalette
+import com.dropsave.app.ui.NativeUi
+import com.dropsave.app.ui.ThumbLoader
 import kotlinx.coroutines.launch
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
-    private var incomingSharedUrl = mutableStateOf<String?>(null)
+    private lateinit var palette: NativePalette
+
+    // State
+    private var selectedTab = 0
+    private var selectedQuality = DownloadQuality.BEST
+    private var isDownloading = false
+    private var cancelRequested = false
+    private var currentProcessId: String? = null
+    private val batchQueue = mutableListOf<BatchDownloadItem>()
+    private val savedHistory = mutableListOf<SavedMediaItem>()
+
+    // Views
+    private lateinit var headerTitleTv: TextView
+    private lateinit var headerSubTv: TextView
+    private lateinit var downloadTabView: LinearLayout
+    private lateinit var historyTabView: LinearLayout
+    private lateinit var urlInput: EditText
+    private lateinit var detectedBadgeTv: TextView
+    private lateinit var clearUrlBtn: TextView
+    private lateinit var downloadBtn: TextView
+    private lateinit var snapSaveQuickBtn: TextView
+    private lateinit var queueEmptyTv: TextView
+    private lateinit var queueRecycler: RecyclerView
+    private lateinit var historyEmptyTv: TextView
+    private lateinit var historyRecycler: RecyclerView
+    private lateinit var tabDownloadBtn: TextView
+    private lateinit var tabHistoryBtn: TextView
+    private val qualityChips = mutableListOf<Pair<DownloadQuality, TextView>>()
+
+    private lateinit var queueAdapter: QueueAdapter
+    private lateinit var historyAdapter: HistoryAdapter
+
+    private val legacyPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            StorageHelper.setCustomTreeUri(this, treeUri)
+            StorageHelper.markStoragePromptSeen(this)
+            updateHeaderSubtitle()
+            Toast.makeText(this, "Folder penyimpanan diperbarui", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val igLoginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            Toast.makeText(this, "Sesi Instagram tersimpan!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val webFallbackLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        val directUrl = data?.getStringExtra(WebFallbackActivity.EXTRA_DOWNLOAD_URL).orEmpty()
+        val origUrl = data?.getStringExtra(WebFallbackActivity.EXTRA_TARGET_URL).orEmpty()
+        val itemId = data?.getStringExtra(WebFallbackActivity.EXTRA_ITEM_ID).orEmpty()
+        val ua = data?.getStringExtra(WebFallbackActivity.EXTRA_USER_AGENT)
+        val cookies = data?.getStringExtra(WebFallbackActivity.EXTRA_COOKIES).orEmpty()
+
+        if (result.resultCode == Activity.RESULT_OK && directUrl.isNotBlank()) {
+            val targetId = itemId.ifBlank { UUID.randomUUID().toString() }
+            val existingIdx = batchQueue.indexOfFirst { it.id == targetId }
+            if (existingIdx < 0) {
+                batchQueue.add(
+                    0,
+                    BatchDownloadItem(
+                        id = targetId,
+                        url = origUrl.ifBlank { directUrl },
+                        platform = SocialPlatform.detect(origUrl.ifBlank { directUrl }),
+                        status = BatchItemStatus.DOWNLOADING,
+                        progress = 5f,
+                        methodUsed = "SnapSave (Dalam APK)"
+                    )
+                )
+            } else {
+                batchQueue[existingIdx] = batchQueue[existingIdx].copy(
+                    status = BatchItemStatus.DOWNLOADING,
+                    progress = 5f,
+                    error = null,
+                    methodUsed = "SnapSave (Dalam APK)"
+                )
+            }
+            refreshQueueUi()
+
+            lifecycleScope.launch {
+                isDownloading = true
+                updateActionButtons()
+                try {
+                    val saved = DownloadEngine.downloadDirectUrl(
+                        context = this@MainActivity,
+                        directMediaUrl = directUrl,
+                        originalUrl = origUrl.ifBlank { directUrl },
+                        quality = selectedQuality,
+                        cookieHeader = cookies,
+                        userAgent = ua,
+                        processId = targetId,
+                        onMethodChange = { method ->
+                            runOnUiThread {
+                                updateQueueItem(targetId) { it.copy(methodUsed = method) }
+                            }
+                        },
+                        onProgress = { prog, _, _ ->
+                            runOnUiThread {
+                                updateQueueItem(targetId) { it.copy(progress = prog) }
+                            }
+                        }
+                    )
+                    updateQueueItem(targetId) {
+                        it.copy(status = BatchItemStatus.DONE, progress = 100f, savedItem = saved, error = null)
+                    }
+                    refreshHistory()
+                    Toast.makeText(this@MainActivity, "Berhasil disimpan!", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    updateQueueItem(targetId) {
+                        it.copy(status = BatchItemStatus.FAILED, error = friendlyError(e.message))
+                    }
+                } finally {
+                    isDownloading = false
+                    updateActionButtons()
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        handleIntent(intent)
+        palette = NativeUi.palette(this)
 
-        setContent {
-            DropSaveTheme {
-                DropSaveScreen(
-                    sharedUrl = incomingSharedUrl.value,
-                    onSharedUrlConsumed = { incomingSharedUrl.value = null }
-                )
-            }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            legacyPermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
+
+        buildUi()
+        handleIntent(intent)
+        refreshHistory()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -145,315 +199,440 @@ class MainActivity : ComponentActivity() {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {
                 val extracted = SocialPlatform.extractAllUrls(sharedText)
-                incomingSharedUrl.value = if (extracted.isNotEmpty()) {
-                    extracted.joinToString("\n")
+                val insert = if (extracted.isNotEmpty()) extracted.joinToString("\n") else sharedText.trim()
+                val cur = urlInput.text.toString().trim()
+                urlInput.setText(if (cur.isBlank()) insert else "$cur\n$insert")
+                switchTab(0)
+            }
+        }
+    }
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(palette.bg)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        NativeUi.applyEdgeToEdge(this, root, palette)
+
+        // === TOP HEADER ===
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(NativeUi.dp(context, 16), NativeUi.dp(context, 12), NativeUi.dp(context, 16), NativeUi.dp(context, 8))
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        headerTitleTv = TextView(this).apply {
+            text = "DropSave"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+        }
+        headerSubTv = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(palette.textSecondary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleCol.addView(headerTitleTv)
+        titleCol.addView(headerSubTv)
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val settingsBtn = TextView(this).apply {
+            text = "⚙"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            background = NativeUi.rippleBg(context, palette.surface, 20, strokeColor = palette.divider, strokeWidthDp = 1)
+            setOnClickListener { showSettingsDialog() }
+        }
+        header.addView(settingsBtn, LinearLayout.LayoutParams(NativeUi.dp(this, 40), NativeUi.dp(this, 40)))
+        root.addView(header)
+
+        // === DOWNLOAD TAB ===
+        downloadTabView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(NativeUi.dp(context, 14), NativeUi.dp(context, 4), NativeUi.dp(context, 14), 0)
+        }
+
+        // Input Card
+        val inputCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = NativeUi.roundedBg(context, palette.surface, 16, palette.divider, 1)
+            setPadding(NativeUi.dp(context, 12), NativeUi.dp(context, 10), NativeUi.dp(context, 12), NativeUi.dp(context, 10))
+        }
+
+        val inputTopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        detectedBadgeTv = TextView(this).apply {
+            text = "IG • TikTok • X • YT • FB"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.textSecondary)
+        }
+        inputTopRow.addView(detectedBadgeTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val pasteBtn = TextView(this).apply {
+            text = "Tempel"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.accent)
+            background = NativeUi.rippleBg(context, palette.accentSoft, 12)
+            setPadding(NativeUi.dp(context, 10), NativeUi.dp(context, 5), NativeUi.dp(context, 10), NativeUi.dp(context, 5))
+            setOnClickListener { pasteFromClipboard() }
+        }
+        inputTopRow.addView(pasteBtn)
+
+        clearUrlBtn = TextView(this).apply {
+            text = "Hapus"
+            visibility = View.GONE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.danger)
+            background = NativeUi.rippleBg(context, palette.dangerSoft, 12)
+            setPadding(NativeUi.dp(context, 10), NativeUi.dp(context, 5), NativeUi.dp(context, 10), NativeUi.dp(context, 5))
+            setOnClickListener { urlInput.setText("") }
+        }
+        inputTopRow.addView(
+            clearUrlBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = NativeUi.dp(this@MainActivity, 6)
+            }
+        )
+        inputCard.addView(inputTopRow)
+
+        urlInput = EditText(this).apply {
+            hint = "Tempel link Instagram, TikTok, X, YouTube..."
+            setHintTextColor(palette.textTertiary)
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            maxLines = 4
+            minLines = 2
+            gravity = Gravity.TOP or Gravity.START
+            background = NativeUi.roundedBg(context, palette.pill, 12)
+            setPadding(NativeUi.dp(context, 12), NativeUi.dp(context, 10), NativeUi.dp(context, 12), NativeUi.dp(context, 10))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    updateUrlDetectionUi()
+                }
+            })
+        }
+        inputCard.addView(
+            urlInput,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(this@MainActivity, 8)
+            }
+        )
+
+        // Quality Chips Row
+        val qualityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        DownloadQuality.entries.forEachIndexed { idx, q ->
+            val chip = TextView(this).apply {
+                text = q.label
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(0, NativeUi.dp(context, 7), 0, NativeUi.dp(context, 7))
+                setOnClickListener {
+                    selectedQuality = q
+                    updateQualityChips()
+                }
+            }
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx > 0) marginStart = NativeUi.dp(this@MainActivity, 5)
+            }
+            qualityChips.add(q to chip)
+            qualityRow.addView(chip, lp)
+        }
+        inputCard.addView(
+            qualityRow,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(this@MainActivity, 10)
+            }
+        )
+
+        // Action Buttons Row: Primary Download + Direct SnapSave Inside APK
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        downloadBtn = TextView(this).apply {
+            text = "Unduh Video"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, NativeUi.dp(context, 12), 0, NativeUi.dp(context, 12))
+            setOnClickListener {
+                if (isDownloading) {
+                    cancelDownload()
                 } else {
-                    sharedText.trim()
+                    val urls = SocialPlatform.extractAllUrls(urlInput.text.toString())
+                    if (urls.isEmpty()) {
+                        Toast.makeText(this@MainActivity, "Tempel link video dulu", Toast.LENGTH_SHORT).show()
+                    } else {
+                        startBatchDownload(urls)
+                    }
                 }
             }
         }
+        snapSaveQuickBtn = TextView(this).apply {
+            text = "SnapSave IG"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.igPink)
+            gravity = Gravity.CENTER
+            background = NativeUi.rippleBg(context, palette.igPinkSoft, 12)
+            setPadding(NativeUi.dp(context, 14), NativeUi.dp(context, 12), NativeUi.dp(context, 14), NativeUi.dp(context, 12))
+            setOnClickListener {
+                val firstUrl = SocialPlatform.extractFirstUrl(urlInput.text.toString()).orEmpty()
+                openWebFallback(UUID.randomUUID().toString(), firstUrl)
+            }
+        }
+        btnRow.addView(downloadBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        btnRow.addView(
+            snapSaveQuickBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = NativeUi.dp(this@MainActivity, 8)
+            }
+        )
+        inputCard.addView(
+            btnRow,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(this@MainActivity, 10)
+            }
+        )
+
+        downloadTabView.addView(inputCard)
+
+        // Queue Section
+        queueEmptyTv = TextView(this).apply {
+            text = "Siap mengunduh. Tempel link atau share langsung dari Instagram/TikTok.\nJika IG dibatasi, otomatis dialihkan ke SnapSave di dalam aplikasi."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(palette.textTertiary)
+            gravity = Gravity.CENTER
+            setPadding(NativeUi.dp(context, 16), NativeUi.dp(context, 28), NativeUi.dp(context, 16), NativeUi.dp(context, 16))
+        }
+        downloadTabView.addView(queueEmptyTv)
+
+        queueAdapter = QueueAdapter()
+        queueRecycler = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            adapter = queueAdapter
+            itemAnimator = null // Zero animation overhead -> snappier & lower RAM
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setPadding(0, NativeUi.dp(context, 10), 0, NativeUi.dp(context, 8))
+            clipToPadding = false
+        }
+        downloadTabView.addView(queueRecycler, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(downloadTabView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // === HISTORY TAB ===
+        historyTabView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(NativeUi.dp(context, 14), NativeUi.dp(context, 4), NativeUi.dp(context, 14), 0)
+        }
+        historyEmptyTv = TextView(this).apply {
+            text = "Belum ada video tersimpan di DropSave."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(palette.textTertiary)
+            gravity = Gravity.CENTER
+            setPadding(NativeUi.dp(context, 16), NativeUi.dp(context, 48), NativeUi.dp(context, 16), NativeUi.dp(context, 16))
+        }
+        historyTabView.addView(historyEmptyTv)
+
+        historyAdapter = HistoryAdapter()
+        historyRecycler = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            adapter = historyAdapter
+            itemAnimator = null
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setPadding(0, NativeUi.dp(context, 6), 0, NativeUi.dp(context, 8))
+            clipToPadding = false
+        }
+        historyTabView.addView(historyRecycler, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(historyTabView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // === BOTTOM NATIVE TAB BAR ===
+        val divider = View(this).apply { setBackgroundColor(palette.divider) }
+        root.addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(palette.surface)
+            setPadding(NativeUi.dp(context, 14), NativeUi.dp(context, 8), NativeUi.dp(context, 14), NativeUi.dp(context, 8))
+        }
+        tabDownloadBtn = TextView(this).apply {
+            text = "Unduh"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, NativeUi.dp(context, 10), 0, NativeUi.dp(context, 10))
+            setOnClickListener { switchTab(0) }
+        }
+        tabHistoryBtn = TextView(this).apply {
+            text = "Riwayat"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, NativeUi.dp(context, 10), 0, NativeUi.dp(context, 10))
+            setOnClickListener { switchTab(1) }
+        }
+        bottomBar.addView(tabDownloadBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bottomBar.addView(
+            tabHistoryBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = NativeUi.dp(this@MainActivity, 10)
+            }
+        )
+        root.addView(bottomBar)
+
+        setContentView(root)
+        updateQualityChips()
+        updateActionButtons()
+        updateHeaderSubtitle()
+        switchTab(0)
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DropSaveScreen(
-    sharedUrl: String?,
-    onSharedUrlConsumed: () -> Unit
-) {
-    val context = LocalContext.current
-    val colors = LocalIosColors.current
-    val scope = rememberCoroutineScope()
+    private fun switchTab(tab: Int) {
+        selectedTab = tab
+        downloadTabView.visibility = if (tab == 0) View.VISIBLE else View.GONE
+        historyTabView.visibility = if (tab == 1) View.VISIBLE else View.GONE
+        headerTitleTv.text = if (tab == 0) "DropSave" else "Riwayat"
+        updateHeaderSubtitle()
 
-    val videoImageLoader = remember(context) {
-        ImageLoader.Builder(context)
-            .components { add(VideoFrameDecoder.Factory()) }
-            .crossfade(true)
-            .build()
+        tabDownloadBtn.background = NativeUi.rippleBg(this, if (tab == 0) palette.accent else palette.pill, 12)
+        tabDownloadBtn.setTextColor(if (tab == 0) Color.WHITE else palette.textSecondary)
+        tabHistoryBtn.background = NativeUi.rippleBg(this, if (tab == 1) palette.accent else palette.pill, 12)
+        tabHistoryBtn.setTextColor(if (tab == 1) Color.WHITE else palette.textSecondary)
+
+        if (tab == 1) refreshHistory()
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var urlText by remember { mutableStateOf("") }
-    var selectedQuality by remember { mutableStateOf(DownloadQuality.BEST) }
-
-    var previews by remember { mutableStateOf<List<MediaPreview>>(emptyList()) }
-    var isFetchingPreview by remember { mutableStateOf(false) }
-
-    var isDownloading by remember { mutableStateOf(false) }
-    var batchQueue by remember { mutableStateOf<List<BatchDownloadItem>>(emptyList()) }
-    var currentProcessId by remember { mutableStateOf<String?>(null) }
-    var cancelRequested by remember { mutableStateOf(false) }
-
-    var statusError by remember { mutableStateOf<String?>(null) }
-    var savedHistory by remember { mutableStateOf<List<SavedMediaItem>>(emptyList()) }
-
-    var showSettingsSheet by remember { mutableStateOf(false) }
-    var isUpdatingEngine by remember { mutableStateOf(false) }
-    var engineUpdateMessage by remember { mutableStateOf<String?>(null) }
-
-    var hasIgCookies by remember { mutableStateOf(CookieHelper.hasInstagramCookies(context)) }
-    var customFolderName by remember { mutableStateOf(StorageHelper.getCustomFolderName(context)) }
-    var destinationLabel by remember { mutableStateOf(StorageHelper.getDisplayDestination(context)) }
-    var hasCustomTree by remember { mutableStateOf(StorageHelper.getCustomTreeUri(context) != null) }
-    var showFirstTimeFolderCard by remember { mutableStateOf(!StorageHelper.hasSeenStoragePrompt(context)) }
-
-    val igLoginLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        hasIgCookies = CookieHelper.hasInstagramCookies(context)
+    private fun updateHeaderSubtitle() {
+        headerSubTv.text = if (selectedTab == 0) {
+            "Native Ringan • ${StorageHelper.getDisplayDestination(this)}"
+        } else {
+            "Tersimpan di ${StorageHelper.getDisplayDestination(this)}"
+        }
     }
 
-    val webFallbackLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val data = result.data
-        val directUrl = data?.getStringExtra(WebFallbackActivity.EXTRA_DOWNLOAD_URL).orEmpty()
-        val origUrl = data?.getStringExtra(WebFallbackActivity.EXTRA_TARGET_URL).orEmpty()
-        val itemId = data?.getStringExtra(WebFallbackActivity.EXTRA_ITEM_ID).orEmpty()
-        val ua = data?.getStringExtra(WebFallbackActivity.EXTRA_USER_AGENT)
-        val cookies = data?.getStringExtra(WebFallbackActivity.EXTRA_COOKIES).orEmpty()
-
-        if (result.resultCode == android.app.Activity.RESULT_OK && directUrl.isNotBlank()) {
-            val targetId = itemId.ifBlank { UUID.randomUUID().toString() }
-            if (batchQueue.none { it.id == targetId }) {
-                batchQueue = listOf(
-                    BatchDownloadItem(
-                        id = targetId,
-                        url = origUrl.ifBlank { directUrl },
-                        platform = SocialPlatform.detect(origUrl.ifBlank { directUrl }),
-                        status = BatchItemStatus.DOWNLOADING,
-                        progress = 5f,
-                        methodUsed = "SnapSave / Web Fallback"
-                    )
-                ) + batchQueue
+    private fun updateUrlDetectionUi() {
+        val raw = urlInput.text.toString()
+        clearUrlBtn.visibility = if (raw.isNotBlank()) View.VISIBLE else View.GONE
+        val urls = SocialPlatform.extractAllUrls(raw)
+        if (urls.isEmpty()) {
+            detectedBadgeTv.text = "IG • TikTok • X • YT • FB"
+            detectedBadgeTv.setTextColor(palette.textSecondary)
+        } else {
+            val first = SocialPlatform.detect(urls.first())
+            detectedBadgeTv.text = if (urls.size == 1) {
+                "${first.displayName} terdeteksi"
             } else {
-                batchQueue = batchQueue.map {
-                    if (it.id == targetId) {
-                        it.copy(
-                            status = BatchItemStatus.DOWNLOADING,
-                            progress = 5f,
-                            error = null,
-                            methodUsed = "SnapSave / Web Fallback"
-                        )
-                    } else it
-                }
+                "${urls.size} link terdeteksi (${first.shortTag}+)"
             }
-
-            scope.launch {
-                isDownloading = true
-                try {
-                    val saved = DownloadEngine.downloadDirectUrl(
-                        context = context,
-                        directMediaUrl = directUrl,
-                        originalUrl = origUrl.ifBlank { directUrl },
-                        quality = selectedQuality,
-                        cookieHeader = cookies,
-                        userAgent = ua,
-                        processId = targetId,
-                        onMethodChange = { method ->
-                            batchQueue = batchQueue.map {
-                                if (it.id == targetId) it.copy(methodUsed = method) else it
-                            }
-                        },
-                        onProgress = { prog, _, _ ->
-                            batchQueue = batchQueue.map {
-                                if (it.id == targetId) it.copy(progress = prog) else it
-                            }
-                        }
-                    )
-                    batchQueue = batchQueue.map {
-                        if (it.id == targetId) {
-                            it.copy(status = BatchItemStatus.DONE, progress = 100f, savedItem = saved, error = null)
-                        } else it
-                    }
-                    refreshHistory()
-                } catch (e: Exception) {
-                    batchQueue = batchQueue.map {
-                        if (it.id == targetId) {
-                            it.copy(status = BatchItemStatus.FAILED, error = friendlyError(e.message))
-                        } else it
-                    }
-                } finally {
-                    isDownloading = false
-                }
-            }
+            detectedBadgeTv.setTextColor(first.accentColorInt)
         }
     }
 
-    fun openWebFallback(itemId: String, targetUrl: String) {
-        val intent = Intent(context, WebFallbackActivity::class.java).apply {
-            putExtra(WebFallbackActivity.EXTRA_ITEM_ID, itemId)
-            putExtra(WebFallbackActivity.EXTRA_TARGET_URL, targetUrl)
-        }
-        webFallbackLauncher.launch(intent)
-    }
-
-    fun openIgLoginActivity() {
-        showSettingsSheet = false
-        igLoginLauncher.launch(Intent(context, InstagramLoginActivity::class.java))
-    }
-
-    val extractedUrls = remember(urlText) { SocialPlatform.extractAllUrls(urlText) }
-    val primaryPlatform = remember(extractedUrls) {
-        extractedUrls.firstOrNull()?.let { SocialPlatform.detect(it) }
-    }
-
-    val auraAccent by animateColorAsState(
-        targetValue = primaryPlatform?.accentColor ?: colors.accent,
-        label = "auraAccent"
-    )
-
-    val legacyPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
-
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { treeUri ->
-        if (treeUri != null) {
-            StorageHelper.setCustomTreeUri(context, treeUri)
-            StorageHelper.markStoragePromptSeen(context)
-            hasCustomTree = true
-            showFirstTimeFolderCard = false
-            destinationLabel = StorageHelper.getDisplayDestination(context)
+    private fun updateQualityChips() {
+        qualityChips.forEach { (q, tv) ->
+            val active = q == selectedQuality
+            tv.background = NativeUi.rippleBg(this, if (active) palette.accent else palette.pill, 10)
+            tv.setTextColor(if (active) Color.WHITE else palette.textSecondary)
         }
     }
 
-    fun refreshHistory() {
-        scope.launch {
-            savedHistory = DownloadEngine.loadSavedHistory(context)
+    private fun updateActionButtons() {
+        if (isDownloading) {
+            downloadBtn.text = "Batalkan"
+            downloadBtn.background = NativeUi.rippleBg(this, palette.danger, 12)
+        } else {
+            downloadBtn.text = "Unduh Video"
+            downloadBtn.background = NativeUi.rippleBg(this, palette.accent, 12)
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            legacyPermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        }
-        refreshHistory()
-    }
-
-    LaunchedEffect(sharedUrl) {
-        if (!sharedUrl.isNullOrBlank()) {
-            urlText = if (urlText.isBlank()) sharedUrl else "$urlText\n$sharedUrl"
-            selectedTab = 0
-            statusError = null
-            onSharedUrlConsumed()
-        }
-    }
-
-    fun pasteFromClipboard() {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clip = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+    private fun pasteFromClipboard() {
+        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cb?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
         if (!clip.isNullOrBlank()) {
             val urls = SocialPlatform.extractAllUrls(clip)
-            val toInsert = if (urls.isNotEmpty()) urls.joinToString("\n") else clip.trim()
-            urlText = if (urlText.isBlank()) toInsert else "$urlText\n$toInsert"
-            statusError = null
+            val insert = if (urls.isNotEmpty()) urls.joinToString("\n") else clip.trim()
+            val cur = urlInput.text.toString().trim()
+            urlInput.setText(if (cur.isBlank()) insert else "$cur\n$insert")
+            urlInput.setSelection(urlInput.text.length)
         }
     }
 
-    fun fetchPreviews() {
-        if (extractedUrls.isEmpty()) return
-        isFetchingPreview = true
-        statusError = null
-        scope.launch {
-            try {
-                val list = mutableListOf<MediaPreview>()
-                extractedUrls.take(10).forEach { target ->
-                    runCatching {
-                        list.add(DownloadEngine.fetchPreview(context, target))
-                    }
-                }
-                previews = list
-                if (list.isEmpty()) {
-                    statusError = "Preview tidak tersedia, tapi kamu tetap bisa langsung klik Unduh."
-                }
-            } catch (e: Exception) {
-                statusError = friendlyError(e.message)
-            } finally {
-                isFetchingPreview = false
-            }
-        }
-    }
-
-    fun startBatchDownload(urlsToDownload: List<String> = extractedUrls) {
+    private fun startBatchDownload(urlsToDownload: List<String>) {
         if (urlsToDownload.isEmpty() || isDownloading) return
         isDownloading = true
         cancelRequested = false
-        statusError = null
+        updateActionButtons()
 
         val initialItems = urlsToDownload.map { u ->
             BatchDownloadItem(
                 id = UUID.randomUUID().toString(),
                 url = u,
-                platform = SocialPlatform.detect(u),
-                preview = previews.firstOrNull { it.url == u }
+                platform = SocialPlatform.detect(u)
             )
         }
-        batchQueue = initialItems
+        batchQueue.clear()
+        batchQueue.addAll(initialItems)
+        refreshQueueUi()
 
-        scope.launch {
+        lifecycleScope.launch {
+            var autoOpenSnapSaveItem: BatchDownloadItem? = null
             try {
                 for (item in initialItems) {
                     if (cancelRequested) break
                     val pid = item.id
                     currentProcessId = pid
-
-                    batchQueue = batchQueue.map {
-                        if (it.id == pid) it.copy(status = BatchItemStatus.DOWNLOADING, progress = 2f, error = null)
-                        else it
-                    }
-
-                    // Ambil thumbnail cepat jika belum ada
-                    if (item.preview == null) {
-                        val quickPrev = runCatching { DownloadEngine.fetchPreview(context, item.url) }.getOrNull()
-                        if (quickPrev != null) {
-                            batchQueue = batchQueue.map {
-                                if (it.id == pid) it.copy(preview = quickPrev) else it
-                            }
-                        }
-                    }
+                    updateQueueItem(pid) { it.copy(status = BatchItemStatus.DOWNLOADING, progress = 2f, error = null) }
 
                     try {
                         val saved = DownloadEngine.download(
-                            context = context,
+                            context = this@MainActivity,
                             rawUrl = item.url,
                             quality = selectedQuality,
                             processId = pid,
                             onMethodChange = { method ->
-                                batchQueue = batchQueue.map {
-                                    if (it.id == pid) it.copy(methodUsed = method) else it
+                                runOnUiThread {
+                                    updateQueueItem(pid) { it.copy(methodUsed = method) }
                                 }
                             },
                             onProgress = { prog, _, _ ->
-                                batchQueue = batchQueue.map {
-                                    if (it.id == pid) it.copy(progress = prog) else it
+                                runOnUiThread {
+                                    updateQueueItem(pid) { it.copy(progress = prog) }
                                 }
                             }
                         )
-                        batchQueue = batchQueue.map {
-                            if (it.id == pid) {
-                                it.copy(
-                                    status = BatchItemStatus.DONE,
-                                    progress = 100f,
-                                    savedItem = saved
-                                )
-                            } else it
+                        updateQueueItem(pid) {
+                            it.copy(status = BatchItemStatus.DONE, progress = 100f, savedItem = saved, error = null)
                         }
                         refreshHistory()
                     } catch (e: Exception) {
                         val msg = e.message.orEmpty()
                         if (cancelRequested || msg.contains("destroyed", ignoreCase = true)) {
-                            batchQueue = batchQueue.map {
-                                if (it.id == pid) it.copy(status = BatchItemStatus.FAILED, error = "Dibatalkan")
-                                else it
-                            }
+                            updateQueueItem(pid) { it.copy(status = BatchItemStatus.FAILED, error = "Dibatalkan") }
                             break
                         } else {
-                            batchQueue = batchQueue.map {
-                                if (it.id == pid) {
-                                    it.copy(status = BatchItemStatus.FAILED, error = friendlyError(msg))
-                                } else it
+                            updateQueueItem(pid) {
+                                it.copy(status = BatchItemStatus.FAILED, error = friendlyError(msg))
+                            }
+                            if (initialItems.size == 1 && item.platform == SocialPlatform.INSTAGRAM) {
+                                autoOpenSnapSaveItem = item
                             }
                         }
                     }
@@ -461,1350 +640,489 @@ fun DropSaveScreen(
             } finally {
                 isDownloading = false
                 currentProcessId = null
+                updateActionButtons()
+            }
+
+            // Seamless auto-fallback to SnapSave inside APK when single Instagram download fails!
+            autoOpenSnapSaveItem?.let { failedIg ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Membuka SnapSave di dalam aplikasi...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                openWebFallback(failedIg.id, failedIg.url)
             }
         }
     }
 
-    fun cancelDownload() {
+    private fun cancelDownload() {
         cancelRequested = true
         currentProcessId?.let { DownloadEngine.cancel(it) }
         isDownloading = false
         currentProcessId = null
+        updateActionButtons()
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            auraAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
-                            Color.Transparent
-                        )
-                    )
-                )
+    private fun openWebFallback(itemId: String, targetUrl: String) {
+        val intent = Intent(this, WebFallbackActivity::class.java).apply {
+            putExtra(WebFallbackActivity.EXTRA_ITEM_ID, itemId)
+            putExtra(WebFallbackActivity.EXTRA_TARGET_URL, targetUrl)
+        }
+        webFallbackLauncher.launch(intent)
+    }
+
+    private fun updateQueueItem(id: String, transform: (BatchDownloadItem) -> BatchDownloadItem) {
+        val idx = batchQueue.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            batchQueue[idx] = transform(batchQueue[idx])
+            queueAdapter.notifyItemChanged(idx)
+        }
+    }
+
+    private fun refreshQueueUi() {
+        queueEmptyTv.visibility = if (batchQueue.isEmpty()) View.VISIBLE else View.GONE
+        queueAdapter.notifyDataSetChanged()
+    }
+
+    private fun refreshHistory() {
+        lifecycleScope.launch {
+            val items = DownloadEngine.loadSavedHistory(this@MainActivity)
+            savedHistory.clear()
+            savedHistory.addAll(items)
+            tabHistoryBtn.text = if (items.isEmpty()) "Riwayat" else "Riwayat (${items.size})"
+            historyEmptyTv.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            historyAdapter.notifyDataSetChanged()
+        }
+    }
+
+    private fun showSettingsDialog() {
+        val hasCookies = CookieHelper.hasInstagramCookies(this)
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(NativeUi.dp(context, 18), NativeUi.dp(context, 14), NativeUi.dp(context, 18), NativeUi.dp(context, 10))
+        }
+
+        // Folder Name
+        box.addView(TextView(this).apply {
+            text = "Folder Penyimpanan"
+            setTypeface(null, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(palette.textPrimary)
+        })
+        box.addView(TextView(this).apply {
+            text = StorageHelper.getDisplayDestination(this@MainActivity)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(palette.textSecondary)
+        })
+        val folderInput = EditText(this).apply {
+            setText(StorageHelper.getCustomFolderName(this@MainActivity))
+            setSingleLine(true)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        }
+        box.addView(folderInput)
+
+        val pickFolderBtn = TextView(this).apply {
+            text = "Pilih Folder Storage (SAF)"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.accent)
+            background = NativeUi.rippleBg(context, palette.accentSoft, 10)
+            gravity = Gravity.CENTER
+            setPadding(0, NativeUi.dp(context, 10), 0, NativeUi.dp(context, 10))
+        }
+        box.addView(
+            pickFolderBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(this@MainActivity, 8)
+            }
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-        ) {
-            // Top Navigation Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = if (selectedTab == 0) "DropSave" else "Riwayat",
-                        color = colors.labelPrimary,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.8).sp
-                    )
-                    Text(
-                        text = if (selectedTab == 0) {
-                            "Multi-link & Multi-fallback IG, TikTok, X, YT"
-                        } else {
-                            "Tersimpan di $destinationLabel"
-                        },
-                        color = colors.labelSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = colors.glassSurface,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .clickable { showSettingsSheet = true }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Pengaturan",
-                            tint = colors.labelPrimary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
+        // Instagram Cookies
+        val igBtn = TextView(this).apply {
+            text = if (hasCookies) "Hapus Sesi Instagram (Aktif)" else "Login Instagram (Cookies Opsional)"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(if (hasCookies) palette.danger else palette.igPink)
+            background = NativeUi.rippleBg(context, if (hasCookies) palette.dangerSoft else palette.igPinkSoft, 10)
+            gravity = Gravity.CENTER
+            setPadding(0, NativeUi.dp(context, 10), 0, NativeUi.dp(context, 10))
+        }
+        box.addView(
+            igBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(this@MainActivity, 12)
             }
+        )
 
-            if (selectedTab == 0) {
-                DownloadTabContent(
-                    urlText = urlText,
-                    onUrlChange = {
-                        urlText = it
-                        statusError = null
-                    },
-                    extractedUrls = extractedUrls,
-                    primaryPlatform = primaryPlatform,
-                    selectedQuality = selectedQuality,
-                    onQualitySelect = { selectedQuality = it },
-                    destinationLabel = destinationLabel,
-                    showFirstTimeFolderCard = showFirstTimeFolderCard,
-                    hasIgCookies = hasIgCookies,
-                    previews = previews,
-                    isFetchingPreview = isFetchingPreview,
-                    isDownloading = isDownloading,
-                    batchQueue = batchQueue,
-                    statusError = statusError,
-                    videoImageLoader = videoImageLoader,
-                    onPaste = ::pasteFromClipboard,
-                    onPickFolder = { folderPickerLauncher.launch(null) },
-                    onDismissFolderCard = {
-                        StorageHelper.markStoragePromptSeen(context)
-                        showFirstTimeFolderCard = false
-                    },
-                    onOpenIgLogin = ::openIgLoginActivity,
-                    onOpenWebFallback = ::openWebFallback,
-                    onPreview = ::fetchPreviews,
-                    onDownload = { startBatchDownload(extractedUrls) },
-                    onRetryFailed = {
-                        val failedUrls = batchQueue.filter { it.status == BatchItemStatus.FAILED }.map { it.url }
-                        if (failedUrls.isNotEmpty()) startBatchDownload(failedUrls)
-                    },
-                    onCancel = ::cancelDownload,
-                    onOpenItem = { openMediaItem(context, it) },
-                    onShareItem = { shareMediaItem(context, it) }
-                )
+        // Update Engine
+        val updateBtn = TextView(this).apply {
+            text = "Perbarui Engine yt-dlp"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+            background = NativeUi.rippleBg(context, palette.pill, 10)
+            gravity = Gravity.CENTER
+            setPadding(0, NativeUi.dp(context, 10), 0, NativeUi.dp(context, 10))
+        }
+        box.addView(
+            updateBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(this@MainActivity, 10)
+            }
+        )
+
+        scroll.addView(box)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Pengaturan DropSave v2.0")
+            .setView(scroll)
+            .setPositiveButton("Simpan") { _, _ ->
+                StorageHelper.setCustomFolderName(this, folderInput.text.toString())
+                updateHeaderSubtitle()
+            }
+            .setNegativeButton("Tutup", null)
+            .create()
+
+        pickFolderBtn.setOnClickListener {
+            dialog.dismiss()
+            folderPickerLauncher.launch(null)
+        }
+        igBtn.setOnClickListener {
+            dialog.dismiss()
+            if (hasCookies) {
+                CookieHelper.clearInstagramCookies(this)
+                Toast.makeText(this, "Sesi Instagram dihapus", Toast.LENGTH_SHORT).show()
             } else {
-                HistoryTabContent(
-                    items = savedHistory,
-                    videoImageLoader = videoImageLoader,
-                    onOpen = { openMediaItem(context, it) },
-                    onShare = { shareMediaItem(context, it) },
-                    onDelete = { item ->
-                        scope.launch {
-                            if (DownloadEngine.deleteSavedItem(context, item)) {
-                                refreshHistory()
-                            }
-                        }
-                    }
-                )
+                igLoginLauncher.launch(Intent(this, InstagramLoginActivity::class.java))
+            }
+        }
+        updateBtn.setOnClickListener {
+            updateBtn.text = "Memeriksa pembaruan..."
+            updateBtn.isEnabled = false
+            lifecycleScope.launch {
+                val res = DownloadEngine.updateEngine(this@MainActivity)
+                Toast.makeText(this@MainActivity, res, Toast.LENGTH_LONG).show()
+                dialog.dismiss()
             }
         }
 
-        IosFloatingTabBar(
-            selectedTab = selectedTab,
-            historyCount = savedHistory.size,
-            onSelectTab = { tab ->
-                selectedTab = tab
-                if (tab == 1) refreshHistory()
-            },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 16.dp)
-        )
+        dialog.show()
     }
 
-    if (showSettingsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.glassElevated,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 22.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(
-                    text = "Pengaturan",
-                    color = colors.labelPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                // Folder Khusus Storage Pengguna
-                IosGlassCard(contentPadding = PaddingValues(16.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Folder Penyimpanan Khusus",
-                            color = colors.labelPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Lokasi aktif: $destinationLabel",
-                            color = colors.labelSecondary,
-                            fontSize = 12.sp
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.pillBackground)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            BasicTextField(
-                                value = customFolderName,
-                                onValueChange = {
-                                    customFolderName = it
-                                    StorageHelper.setCustomFolderName(context, it)
-                                    destinationLabel = StorageHelper.getDisplayDestination(context)
-                                },
-                                singleLine = true,
-                                textStyle = TextStyle(color = colors.labelPrimary, fontSize = 14.sp),
-                                cursorBrush = SolidColor(colors.accent),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.accent.copy(alpha = 0.14f),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { folderPickerLauncher.launch(null) }
-                            ) {
-                                Text(
-                                    text = "Pilih Folder Storage",
-                                    color = colors.accent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                )
-                            }
-                            if (hasCustomTree) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.pillBackground,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            StorageHelper.setCustomTreeUri(context, null)
-                                            hasCustomTree = false
-                                            destinationLabel = StorageHelper.getDisplayDestination(context)
-                                        }
-                                ) {
-                                    Text(
-                                        text = "Reset Default",
-                                        color = colors.labelSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Login Instagram (Cookies) untuk konten terbatas
-                IosGlassCard(contentPadding = PaddingValues(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Sesi Instagram (Cookies)",
-                                color = colors.labelPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = if (hasIgCookies) {
-                                    "Aktif — tembus error 'content isn't available to everyone'."
-                                } else {
-                                    "Opsional: login agar video IG yang dibatasi tetap bisa diunduh."
-                                },
-                                color = if (hasIgCookies) colors.success else colors.labelSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        if (hasIgCookies) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.destructive.copy(alpha = 0.14f),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        CookieHelper.clearInstagramCookies(context)
-                                        hasIgCookies = false
-                                    }
-                            ) {
-                                Text(
-                                    text = "Hapus",
-                                    color = colors.destructive,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
-                        } else {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFFE1306C).copy(alpha = 0.16f),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { openIgLoginActivity() }
-                            ) {
-                                Text(
-                                    text = "Login IG",
-                                    color = Color(0xFFE1306C),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Update Engine yt-dlp
-                IosGlassCard(contentPadding = PaddingValues(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Perbarui Engine (yt-dlp)",
-                                color = colors.labelPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = engineUpdateMessage
-                                    ?: "Update cepat jika TikTok, IG, atau X mengubah sistemnya.",
-                                color = colors.labelSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.accent.copy(alpha = 0.14f),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(enabled = !isUpdatingEngine) {
-                                    isUpdatingEngine = true
-                                    engineUpdateMessage = "Memeriksa pembaruan..."
-                                    scope.launch {
-                                        engineUpdateMessage = try {
-                                            DownloadEngine.updateEngine(context)
-                                        } catch (e: Exception) {
-                                            "Gagal update: ${e.message}"
-                                        } finally {
-                                            isUpdatingEngine = false
-                                        }
-                                    }
-                                }
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isUpdatingEngine) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = colors.accent
-                                    )
-                                } else {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Refresh,
-                                            contentDescription = null,
-                                            tint = colors.accent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "Update",
-                                            color = colors.accent,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                IosGlassCard(contentPadding = PaddingValues(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Tips Cepat",
-                                color = colors.labelPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "• Tempel banyak link sekaligus (pisahkan baris baru) untuk unduh massal otomatis.\n• Instagram memakai 5 metode fallback otomatis (yt-dlp, Embed, GraphQL, Direct, Mirror).\n• Hasil otomatis disimpan ke folder khusus per platform.",
-                                color = colors.labelSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DownloadTabContent(
-    urlText: String,
-    onUrlChange: (String) -> Unit,
-    extractedUrls: List<String>,
-    primaryPlatform: SocialPlatform?,
-    selectedQuality: DownloadQuality,
-    onQualitySelect: (DownloadQuality) -> Unit,
-    destinationLabel: String,
-    showFirstTimeFolderCard: Boolean,
-    hasIgCookies: Boolean,
-    previews: List<MediaPreview>,
-    isFetchingPreview: Boolean,
-    isDownloading: Boolean,
-    batchQueue: List<BatchDownloadItem>,
-    statusError: String?,
-    videoImageLoader: ImageLoader,
-    onPaste: () -> Unit,
-    onPickFolder: () -> Unit,
-    onDismissFolderCard: () -> Unit,
-    onOpenIgLogin: () -> Unit,
-    onOpenWebFallback: (itemId: String, targetUrl: String) -> Unit,
-    onPreview: () -> Unit,
-    onDownload: () -> Unit,
-    onRetryFailed: () -> Unit,
-    onCancel: () -> Unit,
-    onOpenItem: (SavedMediaItem) -> Unit,
-    onShareItem: (SavedMediaItem) -> Unit
-) {
-    val colors = LocalIosColors.current
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 110.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        PlatformChipsRow(detectedPlatform = primaryPlatform)
-
-        // Multi-Link Input Card
-        IosGlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "TAUTAN VIDEO (BISA BANYAK LINK)",
-                    color = colors.labelSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.7.sp
-                )
-                if (extractedUrls.isNotEmpty()) {
-                    val badgeColor = primaryPlatform?.accentColor ?: colors.accent
-                    Surface(
-                        shape = CircleShape,
-                        color = badgeColor.copy(alpha = 0.16f)
-                    ) {
-                        Text(
-                            text = if (extractedUrls.size == 1) {
-                                primaryPlatform?.displayName ?: "1 Link"
-                            } else {
-                                "${extractedUrls.size} Link Terdeteksi"
-                            },
-                            color = badgeColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Multi-line URL input box
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.pillBackground)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Link,
-                    contentDescription = null,
-                    tint = primaryPlatform?.accentColor ?: colors.labelSecondary,
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .size(20.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (urlText.isEmpty()) {
-                        Text(
-                            text = "Tempel 1 atau banyak link IG, TikTok, X, YT (baris baru per link)...",
-                            color = colors.labelTertiary,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp
-                        )
-                    }
-                    BasicTextField(
-                        value = urlText,
-                        onValueChange = onUrlChange,
-                        singleLine = false,
-                        maxLines = 6,
-                        textStyle = TextStyle(
-                            color = colors.labelPrimary,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp
-                        ),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (urlText.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onUrlChange("") },
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Hapus",
-                            tint = colors.labelSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.accent.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onPaste)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentPaste,
-                            contentDescription = "Tempel",
-                            tint = colors.accent,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (urlText.isBlank()) "Tempel Link" else "+ Tambah Link",
-                            color = colors.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                if (extractedUrls.any { SocialPlatform.detect(it) == SocialPlatform.INSTAGRAM }) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFF0A84FF).copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                val firstIg = extractedUrls.first { SocialPlatform.detect(it) == SocialPlatform.INSTAGRAM }
-                                onOpenWebFallback("", firstIg)
-                            }
-                    ) {
-                        Text(
-                            text = "SnapSave",
-                            color = Color(0xFF0A84FF),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
-                    }
-                }
-
-                if (!hasIgCookies && extractedUrls.any { SocialPlatform.detect(it) == SocialPlatform.INSTAGRAM }) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFFE1306C).copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenIgLogin)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Key,
-                                contentDescription = null,
-                                tint = Color(0xFFE1306C),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Login IG",
-                                color = Color(0xFFE1306C),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            Text(
-                text = "KUALITAS",
-                color = colors.labelSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.8.sp
-            )
-            Spacer(Modifier.height(8.dp))
-
-            IosQualitySegmentedControl(
-                selected = selectedQuality,
-                onSelect = onQualitySelect
-            )
-
-            if (selectedQuality.targetShortSide != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Mode Hemat: otomatis turunkan video ke ${selectedQuality.targetShortSide}p (${selectedQuality.targetFps}fps, audio ${selectedQuality.audioBitrate} mono)",
-                    color = colors.accent,
-                    fontSize = 11.sp
-                )
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = colors.pillBackground,
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(
-                            enabled = extractedUrls.isNotEmpty() && !isFetchingPreview && !isDownloading,
-                            onClick = onPreview
-                        )
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isFetchingPreview) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.2.dp,
-                                color = colors.accent
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Visibility,
-                                contentDescription = "Pratinjau Thumbnail",
-                                tint = if (extractedUrls.isNotEmpty()) colors.labelPrimary else colors.labelTertiary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                }
-
-                val btnLabel = when {
-                    isDownloading -> "Mengunduh..."
-                    extractedUrls.size > 1 -> "Unduh Semua (${extractedUrls.size})"
-                    else -> "Unduh Sekarang"
-                }
-
-                IosPrimaryButton(
-                    text = btnLabel,
-                    icon = Icons.Rounded.ArrowDownward,
-                    enabled = extractedUrls.isNotEmpty() && !isDownloading,
-                    loading = isDownloading,
-                    containerColor = primaryPlatform?.accentColor ?: colors.accent,
-                    onClick = onDownload,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // Storage Destination Quick Row (hanya tampil sekali saat pertama kali buka)
-        AnimatedVisibility(
-            visible = showFirstTimeFolderCard,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            IosGlassCard(
-                cornerRadius = 18.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                modifier = Modifier.clickable(enabled = !isDownloading, onClick = onPickFolder)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.accent.copy(alpha = 0.14f),
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Folder Khusus Penyimpanan",
-                            color = colors.labelPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = destinationLabel,
-                            color = colors.labelSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismissFolderCard,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Tutup",
-                            tint = colors.labelTertiary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Thumbnail Previews (before download)
-        AnimatedVisibility(
-            visible = previews.isNotEmpty() && batchQueue.isEmpty(),
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "PRATINJAU THUMBNAIL (${previews.size})",
-                    color = colors.labelSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.7.sp
-                )
-                previews.forEach { item ->
-                    IosGlassCard(contentPadding = PaddingValues(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(88.dp)
-                                    .aspectRatio(16f / 10f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.pillBackground),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (!item.thumbnailUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = item.thumbnailUrl,
-                                        contentDescription = item.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Movie,
-                                        contentDescription = null,
-                                        tint = colors.labelTertiary
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = item.title,
-                                    color = colors.labelPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(item.uploader)
-                                        if (item.durationSeconds > 0) {
-                                            append(" • ")
-                                            append(formatDuration(item.durationSeconds))
-                                        }
-                                    },
-                                    color = colors.labelSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Batch Queue Progress & Results
-        AnimatedVisibility(
-            visible = batchQueue.isNotEmpty(),
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            val doneCount = batchQueue.count { it.status == BatchItemStatus.DONE }
-            val failedCount = batchQueue.count { it.status == BatchItemStatus.FAILED }
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "ANTREAN UNDUHAN ($doneCount/${batchQueue.size})",
-                        color = colors.labelSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.7.sp
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isDownloading) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.destructive.copy(alpha = 0.14f),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onCancel)
-                            ) {
-                                Text(
-                                    text = "Batal",
-                                    color = colors.destructive,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        } else if (failedCount > 0) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.accent.copy(alpha = 0.14f),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onRetryFailed)
-                            ) {
-                                Text(
-                                    text = "Coba Lagi ($failedCount)",
-                                    color = colors.accent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                batchQueue.forEach { item ->
-                    BatchQueueCard(
-                        item = item,
-                        videoImageLoader = videoImageLoader,
-                        onOpenItem = onOpenItem,
-                        onShareItem = onShareItem,
-                        onWebFallback = { onOpenWebFallback(item.id, item.url) }
-                    )
-                }
-            }
-        }
-
-        // Error Banner
-        AnimatedVisibility(
-            visible = statusError != null,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            statusError?.let { err ->
-                IosGlassCard(contentPadding = PaddingValues(14.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint = colors.destructive,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Text(
-                            text = err,
-                            color = colors.labelPrimary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BatchQueueCard(
-    item: BatchDownloadItem,
-    videoImageLoader: ImageLoader,
-    onOpenItem: (SavedMediaItem) -> Unit,
-    onShareItem: (SavedMediaItem) -> Unit,
-    onWebFallback: () -> Unit
-) {
-    val colors = LocalIosColors.current
-    val context = LocalContext.current
-
-    IosGlassCard(contentPadding = PaddingValues(12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Thumbnail Preview (Remote thumbnail OR local video frame)
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.pillBackground),
-                contentAlignment = Alignment.Center
-            ) {
-                val thumbUrl = item.preview?.thumbnailUrl
-                val savedUri = item.savedItem?.contentUri
-                when {
-                    savedUri != null && item.savedItem.isAudio.not() -> {
-                        AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(savedUri)
-                                .build(),
-                            imageLoader = videoImageLoader,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    !thumbUrl.isNullOrBlank() -> {
-                        AsyncImage(
-                            model = thumbUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    else -> {
-                        Icon(
-                            imageVector = Icons.Rounded.Movie,
-                            contentDescription = null,
-                            tint = item.platform.accentColor,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = item.savedItem?.title ?: item.preview?.title ?: item.url,
-                    color = colors.labelPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                when (item.status) {
-                    BatchItemStatus.QUEUED -> {
-                        Text(
-                            text = "${item.platform.displayName} • Menunggu antrean",
-                            color = colors.labelSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    BatchItemStatus.DOWNLOADING -> {
-                        Text(
-                            text = "${item.progress.toInt()}% • ${item.methodUsed.ifBlank { "Memproses..." }}",
-                            color = colors.accent,
-                            fontSize = 11.sp
-                        )
-                        LinearProgressIndicator(
-                            progress = { (item.progress / 100f).coerceIn(0.05f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(CircleShape),
-                            color = item.platform.accentColor,
-                            trackColor = colors.pillBackground,
-                            strokeCap = StrokeCap.Round
-                        )
-                    }
-                    BatchItemStatus.DONE -> {
-                        val saved = item.savedItem
-                        Text(
-                            text = if (saved != null) {
-                                "Tersimpan (${Formatter.formatShortFileSize(context, saved.sizeBytes)}) • ${saved.folderLabel}"
-                            } else "Selesai",
-                            color = colors.success,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BatchItemStatus.FAILED -> {
-                        Text(
-                            text = item.error ?: "Gagal mengunduh",
-                            color = colors.destructive,
-                            fontSize = 11.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.accent,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(onClick = onWebFallback)
-                        ) {
-                            Text(
-                                text = "Unduh via SnapSave / Web",
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (item.status == BatchItemStatus.DONE && item.savedItem != null) {
-                IconButton(
-                    onClick = { onOpenItem(item.savedItem) },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Buka",
-                        tint = colors.accent
-                    )
-                }
-                IconButton(
-                    onClick = { onShareItem(item.savedItem) },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = "Bagikan",
-                        tint = colors.labelSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            } else if (item.status == BatchItemStatus.DONE) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = null,
-                    tint = colors.success,
-                    modifier = Modifier.size(20.dp)
-                )
-            } else if (item.status == BatchItemStatus.FAILED) {
-                Icon(
-                    imageVector = Icons.Rounded.ErrorOutline,
-                    contentDescription = null,
-                    tint = colors.destructive,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HistoryTabContent(
-    items: List<SavedMediaItem>,
-    videoImageLoader: ImageLoader,
-    onOpen: (SavedMediaItem) -> Unit,
-    onShare: (SavedMediaItem) -> Unit,
-    onDelete: (SavedMediaItem) -> Unit
-) {
-    val colors = LocalIosColors.current
-    val context = LocalContext.current
-
-    if (items.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 32.dp, vertical = 60.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.glassSurface,
-                    modifier = Modifier.size(64.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Movie,
-                            contentDescription = null,
-                            tint = colors.labelTertiary,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Belum Ada Unduhan",
-                    color = colors.labelPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Video atau audio yang kamu unduh akan tampil otomatis dengan preview thumbnail di sini.",
-                    color = colors.labelSecondary,
-                    fontSize = 13.sp
-                )
-            }
-        }
-        return
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 110.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        items(items, key = { "${it.id}_${it.contentUri}" }) { item ->
-            IosGlassCard(
-                cornerRadius = 20.dp,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier.clickable { onOpen(item) }
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Video Frame Thumbnail Preview
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (item.isAudio) {
-                            Icon(
-                                imageVector = Icons.Rounded.AudioFile,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        } else {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(item.contentUri)
-                                    .build(),
-                                imageLoader = videoImageLoader,
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.55f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.title,
-                            color = colors.labelPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "${if (item.isAudio) "Audio" else "Video"} • ${
-                                Formatter.formatShortFileSize(context, item.sizeBytes)
-                            }",
-                            color = colors.labelSecondary,
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            text = item.folderLabel,
-                            color = colors.labelTertiary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { onShare(item) },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "Bagikan",
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { onDelete(item) },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Hapus",
-                            tint = colors.destructive,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun openMediaItem(context: Context, item: SavedMediaItem) {
-    try {
+    private fun openMediaItem(item: SavedMediaItem) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(item.contentUri, item.mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Buka dengan"))
-    } catch (_: Exception) {
+        runCatching { startActivity(Intent.createChooser(intent, "Buka dengan")) }
+            .onFailure { Toast.makeText(this, "Tidak ada pemutar media", Toast.LENGTH_SHORT).show() }
     }
-}
 
-private fun shareMediaItem(context: Context, item: SavedMediaItem) {
-    try {
+    private fun shareMediaItem(item: SavedMediaItem) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = item.mimeType
             putExtra(Intent.EXTRA_STREAM, item.contentUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Bagikan media"))
-    } catch (_: Exception) {
+        runCatching { startActivity(Intent.createChooser(intent, "Bagikan")) }
     }
-}
 
-private fun formatDuration(totalSeconds: Int): String {
-    val mins = totalSeconds / 60
-    val secs = totalSeconds % 60
-    return "%d:%02d".format(mins, secs)
-}
+    private fun friendlyError(raw: String?): String {
+        val msg = raw.orEmpty()
+        return when {
+            msg.isBlank() -> "Gagal mengunduh. Coba SnapSave."
+            msg.contains("SnapSave", ignoreCase = true) -> msg.substringBefore("(").trim()
+            else -> msg.take(120)
+        }
+    }
 
-private fun friendlyError(raw: String?): String {
-    val msg = raw.orEmpty()
-    return when {
-        msg.contains("Login IG", ignoreCase = true) -> msg
-        msg.contains("not available to everyone", ignoreCase = true) ||
-            msg.contains("Private", ignoreCase = true) ||
-            msg.contains("login", ignoreCase = true) ->
-            "Konten dibatasi Instagram. Buka Pengaturan -> Login IG (Cookies) lalu coba unduh lagi."
-        msg.contains("Unsupported URL", ignoreCase = true) ->
-            "Link ini belum didukung atau bukan halaman video publik."
-        msg.contains("Unable to resolve host", ignoreCase = true) ->
-            "Tidak ada koneksi internet. Periksa jaringan kamu."
-        msg.isBlank() -> "Gagal memproses link. Coba perbarui engine di Pengaturan."
-        else -> msg.lines().lastOrNull { it.isNotBlank() }?.take(160) ?: msg.take(160)
+    // === ULTRA-LIGHTWEIGHT QUEUE ADAPTER ===
+    private inner class QueueAdapter : RecyclerView.Adapter<QueueAdapter.VH>() {
+
+        inner class VH(val card: LinearLayout) : RecyclerView.ViewHolder(card) {
+            val badge: TextView = card.findViewWithTag("badge")
+            val title: TextView = card.findViewWithTag("title")
+            val status: TextView = card.findViewWithTag("status")
+            val progress: ProgressBar = card.findViewWithTag("progress")
+            val actionsRow: LinearLayout = card.findViewWithTag("actions")
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val ctx = parent.context
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = NativeUi.roundedBg(ctx, palette.surface, 14, palette.divider, 1)
+                setPadding(NativeUi.dp(ctx, 12), NativeUi.dp(ctx, 10), NativeUi.dp(ctx, 12), NativeUi.dp(ctx, 10))
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = NativeUi.dp(ctx, 8)
+                }
+            }
+
+            val top = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val badge = TextView(ctx).apply {
+                tag = "badge"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                setPadding(NativeUi.dp(ctx, 7), NativeUi.dp(ctx, 3), NativeUi.dp(ctx, 7), NativeUi.dp(ctx, 3))
+            }
+            val title = TextView(ctx).apply {
+                tag = "title"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(palette.textPrimary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            top.addView(badge)
+            top.addView(
+                title,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = NativeUi.dp(ctx, 8)
+                }
+            )
+            card.addView(top)
+
+            val status = TextView(ctx).apply {
+                tag = "status"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(palette.textSecondary)
+                maxLines = 2
+            }
+            card.addView(
+                status,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = NativeUi.dp(ctx, 4)
+                }
+            )
+
+            val progress = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                tag = "progress"
+                max = 100
+            }
+            card.addView(
+                progress,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeUi.dp(ctx, 5)).apply {
+                    topMargin = NativeUi.dp(ctx, 6)
+                }
+            )
+
+            val actions = LinearLayout(ctx).apply {
+                tag = "actions"
+                orientation = LinearLayout.HORIZONTAL
+            }
+            card.addView(
+                actions,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = NativeUi.dp(ctx, 8)
+                }
+            )
+
+            return VH(card)
+        }
+
+        override fun getItemCount(): Int = batchQueue.size
+
+        override fun onBindViewHolder(h: VH, position: Int) {
+            val item = batchQueue[position]
+            h.badge.text = item.platform.shortTag
+            h.badge.background = NativeUi.roundedBg(this@MainActivity, item.platform.accentColorInt, 8)
+            h.title.text = item.savedItem?.title ?: item.url
+
+            h.actionsRow.removeAllViews()
+
+            when (item.status) {
+                BatchItemStatus.QUEUED -> {
+                    h.status.text = "Menunggu antrean..."
+                    h.status.setTextColor(palette.textSecondary)
+                    h.progress.visibility = View.GONE
+                    h.actionsRow.visibility = View.GONE
+                }
+                BatchItemStatus.DOWNLOADING -> {
+                    val pct = item.progress.toInt()
+                    h.status.text = "${item.methodUsed.ifBlank { "Mengunduh" }} • $pct%"
+                    h.status.setTextColor(palette.accent)
+                    h.progress.visibility = View.VISIBLE
+                    h.progress.progress = pct.coerceIn(2, 100)
+                    h.actionsRow.visibility = View.GONE
+                }
+                BatchItemStatus.DONE -> {
+                    val size = item.savedItem?.let { Formatter.formatShortFileSize(this@MainActivity, it.sizeBytes) }.orEmpty()
+                    h.status.text = "Tersimpan • $size"
+                    h.status.setTextColor(palette.success)
+                    h.progress.visibility = View.GONE
+                    h.actionsRow.visibility = View.VISIBLE
+
+                    item.savedItem?.let { saved ->
+                        h.actionsRow.addView(makeActionChip("Putar", palette.accent, palette.accentSoft) {
+                            openMediaItem(saved)
+                        })
+                        h.actionsRow.addView(makeActionChip("Bagikan", palette.textPrimary, palette.pill, marginStartDp = 8) {
+                            shareMediaItem(saved)
+                        })
+                    }
+                }
+                BatchItemStatus.FAILED -> {
+                    h.status.text = item.error ?: "Gagal mengunduh"
+                    h.status.setTextColor(palette.danger)
+                    h.progress.visibility = View.GONE
+                    h.actionsRow.visibility = View.VISIBLE
+
+                    h.actionsRow.addView(makeActionChip("Unduh via SnapSave", Color.WHITE, palette.igPink) {
+                        openWebFallback(item.id, item.url)
+                    })
+                    h.actionsRow.addView(makeActionChip("Coba Lagi", palette.textPrimary, palette.pill, marginStartDp = 8) {
+                        startBatchDownload(listOf(item.url))
+                    })
+                }
+            }
+        }
+    }
+
+    // === ULTRA-LIGHTWEIGHT HISTORY ADAPTER ===
+    private inner class HistoryAdapter : RecyclerView.Adapter<HistoryAdapter.VH>() {
+
+        inner class VH(val row: LinearLayout) : RecyclerView.ViewHolder(row) {
+            val thumb: ImageView = row.findViewWithTag("thumb")
+            val title: TextView = row.findViewWithTag("title")
+            val meta: TextView = row.findViewWithTag("meta")
+            val shareBtn: TextView = row.findViewWithTag("share")
+            val delBtn: TextView = row.findViewWithTag("del")
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val ctx = parent.context
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = NativeUi.rippleBg(ctx, palette.surface, 14, strokeColor = palette.divider, strokeWidthDp = 1)
+                setPadding(NativeUi.dp(ctx, 10), NativeUi.dp(ctx, 10), NativeUi.dp(ctx, 10), NativeUi.dp(ctx, 10))
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = NativeUi.dp(ctx, 8)
+                }
+            }
+
+            val thumb = ImageView(ctx).apply {
+                tag = "thumb"
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = NativeUi.roundedBg(ctx, palette.pill, 10)
+                clipToOutline = true
+            }
+            row.addView(thumb, LinearLayout.LayoutParams(NativeUi.dp(ctx, 54), NativeUi.dp(ctx, 54)))
+
+            val info = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(NativeUi.dp(ctx, 10), 0, NativeUi.dp(ctx, 6), 0)
+            }
+            info.addView(TextView(ctx).apply {
+                tag = "title"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(palette.textPrimary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            info.addView(TextView(ctx).apply {
+                tag = "meta"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(palette.textSecondary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            val shareBtn = TextView(ctx).apply {
+                tag = "share"
+                text = "↗"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTextColor(palette.accent)
+                gravity = Gravity.CENTER
+                background = NativeUi.rippleBg(ctx, palette.accentSoft, 16)
+            }
+            row.addView(shareBtn, LinearLayout.LayoutParams(NativeUi.dp(ctx, 34), NativeUi.dp(ctx, 34)))
+
+            val delBtn = TextView(ctx).apply {
+                tag = "del"
+                text = "✕"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextColor(palette.danger)
+                gravity = Gravity.CENTER
+                background = NativeUi.rippleBg(ctx, palette.dangerSoft, 16)
+            }
+            row.addView(
+                delBtn,
+                LinearLayout.LayoutParams(NativeUi.dp(ctx, 34), NativeUi.dp(ctx, 34)).apply {
+                    marginStart = NativeUi.dp(ctx, 6)
+                }
+            )
+
+            return VH(row)
+        }
+
+        override fun getItemCount(): Int = savedHistory.size
+
+        override fun onBindViewHolder(h: VH, position: Int) {
+            val item = savedHistory[position]
+            h.title.text = item.title
+            val size = Formatter.formatShortFileSize(this@MainActivity, item.sizeBytes)
+            val kind = if (item.isAudio) "MP3" else "MP4"
+            h.meta.text = "$kind • $size • ${item.folderLabel}"
+
+            if (item.isAudio) {
+                h.thumb.tag = null
+                h.thumb.setImageDrawable(null)
+            } else {
+                ThumbLoader.loadLocalVideo(this@MainActivity, item.contentUri, h.thumb)
+            }
+
+            h.row.setOnClickListener { openMediaItem(item) }
+            h.shareBtn.setOnClickListener { shareMediaItem(item) }
+            h.delBtn.setOnClickListener {
+                lifecycleScope.launch {
+                    if (DownloadEngine.deleteSavedItem(this@MainActivity, item)) {
+                        refreshHistory()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun makeActionChip(
+        label: String,
+        textColor: Int,
+        bgColor: Int,
+        marginStartDp: Int = 0,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textColor)
+            background = NativeUi.rippleBg(this@MainActivity, bgColor, 10)
+            setPadding(
+                NativeUi.dp(this@MainActivity, 12),
+                NativeUi.dp(this@MainActivity, 6),
+                NativeUi.dp(this@MainActivity, 12),
+                NativeUi.dp(this@MainActivity, 6)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (marginStartDp > 0) marginStart = NativeUi.dp(this@MainActivity, marginStartDp)
+            }
+            setOnClickListener { onClick() }
+        }
     }
 }

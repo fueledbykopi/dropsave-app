@@ -7,58 +7,29 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import com.dropsave.app.ui.theme.DropSaveTheme
-import com.dropsave.app.ui.theme.LocalIosColors
+import androidx.activity.OnBackPressedCallback
+import com.dropsave.app.ui.NativePalette
+import com.dropsave.app.ui.NativeUi
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 
 private const val WEB_FALLBACK_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
@@ -68,7 +39,8 @@ private data class FallbackProvider(val name: String, val url: String)
 private val PROVIDERS = listOf(
     FallbackProvider("SnapSave", "https://snapsave.app/id"),
     FallbackProvider("FastDL", "https://fastdl.app/id"),
-    FallbackProvider("SSSInstagram", "https://sssinstagram.com/id")
+    FallbackProvider("SSSIG", "https://sssinstagram.com/id"),
+    FallbackProvider("SaveIG", "https://saveig.app/id")
 )
 
 class WebFallbackActivity : ComponentActivity() {
@@ -82,275 +54,304 @@ class WebFallbackActivity : ComponentActivity() {
     }
 
     private var resultSent = false
+    private var selectedProvider = 0
+    private var autoSubmittedForHost = ""
+    private var webView: WebView? = null
+    private lateinit var progressBar: ProgressBar
+    private val providerTabs = mutableListOf<TextView>()
+    private lateinit var palette: NativePalette
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        palette = NativeUi.palette(this)
 
         val itemId = intent.getStringExtra(EXTRA_ITEM_ID).orEmpty()
         val targetUrl = intent.getStringExtra(EXTRA_TARGET_URL).orEmpty()
 
-        setContent {
-            DropSaveTheme {
-                WebFallbackScreen(
-                    targetUrl = targetUrl,
-                    onClose = {
-                        setResult(Activity.RESULT_CANCELED)
-                        finish()
-                    },
-                    onInterceptedDownload = { downloadUrl, userAgent, cookies ->
-                        if (!resultSent) {
-                            resultSent = true
-                            val data = Intent().apply {
-                                putExtra(EXTRA_ITEM_ID, itemId)
-                                putExtra(EXTRA_TARGET_URL, targetUrl)
-                                putExtra(EXTRA_DOWNLOAD_URL, downloadUrl)
-                                putExtra(EXTRA_USER_AGENT, userAgent)
-                                putExtra(EXTRA_COOKIES, cookies)
-                            }
-                            setResult(Activity.RESULT_OK, data)
-                            finish()
-                        }
-                    }
-                )
-            }
-        }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun WebFallbackScreen(
-    targetUrl: String,
-    onClose: () -> Unit,
-    onInterceptedDownload: (downloadUrl: String, userAgent: String, cookies: String) -> Unit
-) {
-    val context = LocalContext.current
-    val colors = LocalIosColors.current
-
-    var selectedProvider by remember { mutableIntStateOf(0) }
-    var loadProgress by remember { mutableIntStateOf(0) }
-    var isLoading by remember { mutableStateOf(true) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    // Salin link ke clipboard otomatis agar mudah ditempel jika input tidak terisi otomatis
-    LaunchedEffect(targetUrl) {
+        // Copy link to clipboard for easy manual paste if needed
         if (targetUrl.isNotBlank()) {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            clipboard?.setPrimaryClip(ClipData.newPlainText("DropSave URL", targetUrl))
+            val cb = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cb?.setPrimaryClip(ClipData.newPlainText("DropSave URL", targetUrl))
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(palette.bg)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        NativeUi.applyEdgeToEdge(this, root, palette)
+
+        // Header Bar
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(palette.surface)
+            setPadding(NativeUi.dp(context, 10), NativeUi.dp(context, 10), NativeUi.dp(context, 10), NativeUi.dp(context, 8))
+        }
+
+        val backBtn = TextView(this).apply {
+            text = "←"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            background = NativeUi.rippleBg(context, palette.pill, 18)
+            setOnClickListener {
+                setResult(Activity.RESULT_CANCELED)
+                finish()
+            }
+        }
+        header.addView(backBtn, LinearLayout.LayoutParams(NativeUi.dp(this, 36), NativeUi.dp(this, 36)))
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(NativeUi.dp(context, 10), 0, NativeUi.dp(context, 8), 0)
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "SnapSave Fallback"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "Tekan Download — video otomatis tersimpan"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(palette.textSecondary)
+        })
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val reloadBtn = TextView(this).apply {
+            text = "↻"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            background = NativeUi.rippleBg(context, palette.pill, 18)
+            setOnClickListener {
+                autoSubmittedForHost = ""
+                webView?.reload()
+            }
+        }
+        header.addView(reloadBtn, LinearLayout.LayoutParams(NativeUi.dp(this, 36), NativeUi.dp(this, 36)))
+        root.addView(header)
+
+        // Provider Switcher Row
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(palette.surface)
+            setPadding(NativeUi.dp(context, 12), 0, NativeUi.dp(context, 12), NativeUi.dp(context, 10))
+        }
+        PROVIDERS.forEachIndexed { idx, provider ->
+            val tab = TextView(this).apply {
+                text = provider.name
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(0, NativeUi.dp(context, 7), 0, NativeUi.dp(context, 7))
+                setOnClickListener {
+                    selectedProvider = idx
+                    autoSubmittedForHost = ""
+                    updateTabStyles()
+                    webView?.loadUrl(provider.url)
+                }
+            }
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx > 0) marginStart = NativeUi.dp(this@WebFallbackActivity, 6)
+            }
+            providerTabs.add(tab)
+            tabRow.addView(tab, lp)
+        }
+        updateTabStyles()
+        root.addView(tabRow)
+
+        // Progress Bar
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 10
+            visibility = View.VISIBLE
+        }
+        root.addView(progressBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeUi.dp(this, 3)))
+
+        // Lightweight WebView with Ad/Tracker Blocker
+        val wv = WebView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = false
+                cacheMode = WebSettings.LOAD_DEFAULT
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                setSupportMultipleWindows(false)
+                mediaPlaybackRequiresUserGesture = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                userAgentString = WEB_FALLBACK_UA
+            }
+
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(this, true)
+
+            setDownloadListener { url, userAgent, _, _, _ ->
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    val cookies = cm.getCookie(url).orEmpty()
+                    deliverDownload(itemId, targetUrl, url, userAgent.ifBlank { WEB_FALLBACK_UA }, cookies)
+                }
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    progressBar.progress = newProgress
+                    progressBar.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
+                }
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val url = request?.url?.toString()?.lowercase().orEmpty()
+                    if (isBlockedAdUrl(url)) {
+                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val url = request?.url?.toString().orEmpty()
+                    val lower = url.lowercase()
+                    if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                        return true
+                    }
+                    if (isBlockedAdUrl(lower)) {
+                        return true
+                    }
+                    if (isDirectMediaDownloadUrl(lower)) {
+                        val cookies = cm.getCookie(url).orEmpty()
+                        deliverDownload(itemId, targetUrl, url, WEB_FALLBACK_UA, cookies)
+                        return true
+                    }
+                    return false
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    progressBar.visibility = View.VISIBLE
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    progressBar.visibility = View.GONE
+                    if (targetUrl.isNotBlank() && view != null) {
+                        val host = runCatching { android.net.Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                        val shouldAutoSubmit = host.isNotBlank() && autoSubmittedForHost != host
+                        if (shouldAutoSubmit) autoSubmittedForHost = host
+                        val quoted = JSONObject.quote(targetUrl)
+                        val js = """
+                            (function() {
+                                var selectors = ['input[name="url"]', 'input#url', 'input#s_input', 'input[type="url"]', 'input[type="text"]'];
+                                for (var i = 0; i < selectors.length; i++) {
+                                    var el = document.querySelector(selectors[i]);
+                                    if (el) {
+                                        if (!el.value) {
+                                            var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                                            setter.call(el, $quoted);
+                                            el.dispatchEvent(new Event('input', { bubbles: true }));
+                                            el.dispatchEvent(new Event('change', { bubbles: true }));
+                                        }
+                                        if (${if (shouldAutoSubmit) "true" else "false"}) {
+                                            setTimeout(function() {
+                                                var btn = document.querySelector('button[type="submit"], button#send, button.btn-download, button.search-form__button');
+                                                if (btn) btn.click();
+                                            }, 350);
+                                        }
+                                        break;
+                                    }
+                                }
+                            })();
+                        """.trimIndent()
+                        view.evaluateJavascript(js, null)
+                    }
+                }
+            }
+        }
+        webView = wv
+        root.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        setContentView(root)
+        wv.loadUrl(PROVIDERS[0].url)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (webView?.canGoBack() == true) {
+                    webView?.goBack()
+                } else {
+                    setResult(Activity.RESULT_CANCELED)
+                    finish()
+                }
+            }
+        })
+    }
+
+    private fun updateTabStyles() {
+        providerTabs.forEachIndexed { idx, tv ->
+            val active = idx == selectedProvider
+            tv.background = NativeUi.rippleBg(
+                this,
+                if (active) palette.igPink else palette.pill,
+                10
+            )
+            tv.setTextColor(if (active) Color.WHITE else palette.textSecondary)
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+    private fun deliverDownload(
+        itemId: String,
+        targetUrl: String,
+        downloadUrl: String,
+        userAgent: String,
+        cookies: String
     ) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.glassSurface)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = colors.labelPrimary
-                    )
-                }
-                Column {
-                    Text(
-                        text = "Web Fallback Downloader",
-                        color = colors.labelPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Tekan Download — DropSave otomatis menangkap & menyimpan videonya",
-                        color = colors.labelSecondary,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-            IconButton(
-                onClick = { webViewRef?.reload() },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Muat ulang",
-                    tint = colors.labelSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+        if (resultSent) return
+        resultSent = true
+        val data = Intent().apply {
+            putExtra(EXTRA_ITEM_ID, itemId)
+            putExtra(EXTRA_TARGET_URL, targetUrl)
+            putExtra(EXTRA_DOWNLOAD_URL, downloadUrl)
+            putExtra(EXTRA_USER_AGENT, userAgent)
+            putExtra(EXTRA_COOKIES, cookies)
         }
+        setResult(Activity.RESULT_OK, data)
+        finish()
+    }
 
-        // Provider Switcher
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.glassSurface)
-                .padding(horizontal = 14.dp)
-                .padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            PROVIDERS.forEachIndexed { idx, provider ->
-                val active = selectedProvider == idx
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (active) colors.accent else colors.pillBackground,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            selectedProvider = idx
-                            webViewRef?.loadUrl(provider.url)
-                        }
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = provider.name,
-                            color = if (active) Color.White else colors.labelSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
+    override fun onDestroy() {
+        webView?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.clearHistory()
+            wv.clearCache(true)
+            wv.removeAllViews()
+            wv.destroy()
         }
-
-        if (isLoading && loadProgress < 100) {
-            LinearProgressIndicator(
-                progress = { (loadProgress / 100f).coerceIn(0.05f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp),
-                color = colors.accent,
-                trackColor = colors.pillBackground
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color.White)
-        ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        webViewRef = this
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            databaseEnabled = true
-                            loadWithOverviewMode = true
-                            useWideViewPort = true
-                            setSupportMultipleWindows(false)
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            userAgentString = WEB_FALLBACK_UA
-                        }
-
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-
-                        // Tangkap langsung URL download saat tombol Download di SnapSave/FastDL/SSS diklik!
-                        setDownloadListener { url, userAgent, _, _, _ ->
-                            if (url.startsWith("http://") || url.startsWith("https://")) {
-                                val cookies = cm.getCookie(url).orEmpty()
-                                onInterceptedDownload(url, userAgent.ifBlank { WEB_FALLBACK_UA }, cookies)
-                            }
-                        }
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                                if (newProgress >= 100) isLoading = false
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val url = request?.url?.toString().orEmpty()
-                                val lower = url.lowercase()
-
-                                // Blokir deep link / popup iklan
-                                if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
-                                    return true
-                                }
-                                if (isBlockedAdUrl(lower)) {
-                                    return true
-                                }
-
-                                // Jika link langsung ke file MP4 / CDN download, langsung tangkap!
-                                if (isDirectMediaDownloadUrl(lower)) {
-                                    val cookies = cm.getCookie(url).orEmpty()
-                                    onInterceptedDownload(url, WEB_FALLBACK_UA, cookies)
-                                    return true
-                                }
-                                return false
-                            }
-
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                isLoading = true
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                isLoading = false
-                                if (targetUrl.isNotBlank() && view != null) {
-                                    val quoted = JSONObject.quote(targetUrl)
-                                    val js = """
-                                        (function() {
-                                            var selectors = ['input[name="url"]', 'input#url', 'input#s_input', 'input[type="url"]', 'input[type="text"]'];
-                                            for (var i = 0; i < selectors.length; i++) {
-                                                var el = document.querySelector(selectors[i]);
-                                                if (el && !el.value) {
-                                                    var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                                                    setter.call(el, $quoted);
-                                                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                                                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                                                    break;
-                                                }
-                                            }
-                                        })();
-                                    """.trimIndent()
-                                    view.evaluateJavascript(js, null)
-                                }
-                            }
-                        }
-
-                        loadUrl(PROVIDERS[0].url)
-                    }
-                }
-            )
-        }
+        webView = null
+        super.onDestroy()
     }
 }
 
 private fun isBlockedAdUrl(lowerUrl: String): Boolean {
     val adHosts = listOf(
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "googletagmanager.com", "google-analytics.com", "adservice.google",
         "adsterra", "popads", "propellerads", "exoclick", "juicyads",
-        "onclickperformance", "pushwelcome", "play.google.com/store"
+        "onclickperformance", "pushwelcome", "play.google.com/store",
+        "taboola.com", "outbrain.com", "mgid.com", "yandex.ru/metrika",
+        "facebook.net/en_us/fbevents"
     )
     return adHosts.any { it in lowerUrl }
 }
@@ -358,8 +359,9 @@ private fun isBlockedAdUrl(lowerUrl: String): Boolean {
 private fun isDirectMediaDownloadUrl(lowerUrl: String): Boolean {
     return (".mp4" in lowerUrl && "snapsave.app/id" !in lowerUrl) ||
         "dl.snapcdn.app" in lowerUrl ||
-        "rapidcdn.app" in lowerUrl ||
         "d.rapidcdn.app" in lowerUrl ||
+        "rapidcdn.app" in lowerUrl ||
+        "snapinsta" in lowerUrl && "token=" in lowerUrl ||
         ("cdninstagram.com" in lowerUrl && ("/o1/v/" in lowerUrl || "video" in lowerUrl)) ||
         "media.fastdl.app" in lowerUrl
 }
