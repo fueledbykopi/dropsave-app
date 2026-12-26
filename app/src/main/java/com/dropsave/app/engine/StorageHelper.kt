@@ -75,7 +75,7 @@ object StorageHelper {
         val folderName = getCustomFolderName(context)
         val treeUri = getCustomTreeUri(context)
         return if (treeUri != null) {
-            val rootName = DocumentFile.fromTreeUri(context, treeUri)?.name ?: "Storage"
+            val rootName = runCatching { DocumentFile.fromTreeUri(context, treeUri)?.name }.getOrNull() ?: "Storage"
             "$rootName/$folderName/<Platform>"
         } else {
             "Movies/$folderName/<Platform>"
@@ -235,12 +235,14 @@ object StorageHelper {
         }
 
         // 2. Also scan custom SAF folder if user selected one
-        val treeUri = getCustomTreeUri(context)
-        if (treeUri != null) {
-            val root = DocumentFile.fromTreeUri(context, treeUri)
-            val targetDir = root?.findFile(folderName)
-            if (targetDir != null && targetDir.isDirectory) {
-                scanDocumentTree(targetDir, "${root.name ?: "Storage"}/$folderName", items)
+        runCatching {
+            val treeUri = getCustomTreeUri(context)
+            if (treeUri != null) {
+                val root = DocumentFile.fromTreeUri(context, treeUri)
+                val targetDir = root?.findFile(folderName)
+                if (targetDir != null && targetDir.isDirectory) {
+                    scanDocumentTree(targetDir, "${root.name ?: "Storage"}/$folderName", items)
+                }
             }
         }
 

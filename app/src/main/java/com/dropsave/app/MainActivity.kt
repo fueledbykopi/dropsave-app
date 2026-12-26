@@ -216,7 +216,6 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        NativeUi.applyEdgeToEdge(this, root, palette)
 
         // === TOP HEADER ===
         val header = LinearLayout(this).apply {
@@ -498,6 +497,7 @@ class MainActivity : ComponentActivity() {
         root.addView(bottomBar)
 
         setContentView(root)
+        NativeUi.applyEdgeToEdge(this, root, palette)
         updateQualityChips()
         updateActionButtons()
         updateHeaderSubtitle()

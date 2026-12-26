@@ -104,7 +104,6 @@ class WebFallbackActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        NativeUi.applyEdgeToEdge(this, root, palette)
 
         // Header Bar
         val header = LinearLayout(this).apply {
@@ -304,6 +303,7 @@ class WebFallbackActivity : ComponentActivity() {
         root.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
+        NativeUi.applyEdgeToEdge(this, root, palette)
         wv.loadUrl(providers[0].url)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {

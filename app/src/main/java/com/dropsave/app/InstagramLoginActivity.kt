@@ -76,7 +76,6 @@ class InstagramLoginActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        NativeUi.applyEdgeToEdge(this, root, palette)
 
         // Header
         val header = LinearLayout(this).apply {
@@ -305,6 +304,7 @@ class InstagramLoginActivity : ComponentActivity() {
         root.addView(manualContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
+        NativeUi.applyEdgeToEdge(this, root, palette)
         switchTab(0)
         wv.loadUrl("https://www.instagram.com/accounts/login/")
     }
