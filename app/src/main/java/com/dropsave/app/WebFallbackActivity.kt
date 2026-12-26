@@ -26,6 +26,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import com.dropsave.app.engine.SocialPlatform
 import com.dropsave.app.ui.NativePalette
 import com.dropsave.app.ui.NativeUi
 import org.json.JSONObject
@@ -36,12 +37,31 @@ private const val WEB_FALLBACK_UA =
 
 private data class FallbackProvider(val name: String, val url: String)
 
-private val PROVIDERS = listOf(
-    FallbackProvider("SnapSave", "https://snapsave.app/id"),
-    FallbackProvider("FastDL", "https://fastdl.app/id"),
-    FallbackProvider("SSSIG", "https://sssinstagram.com/id"),
-    FallbackProvider("SaveIG", "https://saveig.app/id")
-)
+private fun providersForPlatform(platform: SocialPlatform): List<FallbackProvider> {
+    return when (platform) {
+        SocialPlatform.TIKTOK -> listOf(
+            FallbackProvider("SnapTik", "https://snaptik.app/ID"),
+            FallbackProvider("SSSTik", "https://ssstik.io/id"),
+            FallbackProvider("SnapSave", "https://snapsave.app/id")
+        )
+        SocialPlatform.YOUTUBE -> listOf(
+            FallbackProvider("SSYouTube", "https://ssyoutube.com/id/"),
+            FallbackProvider("Y2Mate", "https://www.y2mate.com/id"),
+            FallbackProvider("SnapSave", "https://snapsave.app/id")
+        )
+        SocialPlatform.FACEBOOK -> listOf(
+            FallbackProvider("SnapSave", "https://snapsave.app/id"),
+            FallbackProvider("FDown", "https://fdown.net/"),
+            FallbackProvider("FastDL", "https://fastdl.app/id")
+        )
+        else -> listOf(
+            FallbackProvider("SnapSave", "https://snapsave.app/id"),
+            FallbackProvider("FastDL", "https://fastdl.app/id"),
+            FallbackProvider("SSSIG", "https://sssinstagram.com/id"),
+            FallbackProvider("SaveIG", "https://saveig.app/id")
+        )
+    }
+}
 
 class WebFallbackActivity : ComponentActivity() {
 
@@ -68,8 +88,9 @@ class WebFallbackActivity : ComponentActivity() {
 
         val itemId = intent.getStringExtra(EXTRA_ITEM_ID).orEmpty()
         val targetUrl = intent.getStringExtra(EXTRA_TARGET_URL).orEmpty()
+        val platform = SocialPlatform.detect(targetUrl)
+        val providers = providersForPlatform(platform)
 
-        // Copy link to clipboard for easy manual paste if needed
         if (targetUrl.isNotBlank()) {
             val cb = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cb?.setPrimaryClip(ClipData.newPlainText("DropSave URL", targetUrl))
@@ -111,7 +132,7 @@ class WebFallbackActivity : ComponentActivity() {
             setPadding(NativeUi.dp(context, 10), 0, NativeUi.dp(context, 8), 0)
         }
         titleCol.addView(TextView(this).apply {
-            text = "SnapSave Fallback"
+            text = "${providers[0].name} • Dalam APK"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTypeface(null, Typeface.BOLD)
             setTextColor(palette.textPrimary)
@@ -143,7 +164,7 @@ class WebFallbackActivity : ComponentActivity() {
             setBackgroundColor(palette.surface)
             setPadding(NativeUi.dp(context, 12), 0, NativeUi.dp(context, 12), NativeUi.dp(context, 10))
         }
-        PROVIDERS.forEachIndexed { idx, provider ->
+        providers.forEachIndexed { idx, provider ->
             val tab = TextView(this).apply {
                 text = provider.name
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -253,7 +274,7 @@ class WebFallbackActivity : ComponentActivity() {
                         val quoted = JSONObject.quote(targetUrl)
                         val js = """
                             (function() {
-                                var selectors = ['input[name="url"]', 'input#url', 'input#s_input', 'input[type="url"]', 'input[type="text"]'];
+                                var selectors = ['input[name="url"]', 'input[name="q"]', 'input#url', 'input#s_input', 'input#main_page_text', 'input[type="url"]', 'input[type="text"]'];
                                 for (var i = 0; i < selectors.length; i++) {
                                     var el = document.querySelector(selectors[i]);
                                     if (el) {
@@ -265,7 +286,7 @@ class WebFallbackActivity : ComponentActivity() {
                                         }
                                         if (${if (shouldAutoSubmit) "true" else "false"}) {
                                             setTimeout(function() {
-                                                var btn = document.querySelector('button[type="submit"], button#send, button.btn-download, button.search-form__button');
+                                                var btn = document.querySelector('button[type="submit"], button#send, button#submit, button.btn-download, button.search-form__button');
                                                 if (btn) btn.click();
                                             }, 350);
                                         }
@@ -283,7 +304,7 @@ class WebFallbackActivity : ComponentActivity() {
         root.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
-        wv.loadUrl(PROVIDERS[0].url)
+        wv.loadUrl(providers[0].url)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -358,10 +379,12 @@ private fun isBlockedAdUrl(lowerUrl: String): Boolean {
 
 private fun isDirectMediaDownloadUrl(lowerUrl: String): Boolean {
     return (".mp4" in lowerUrl && "snapsave.app/id" !in lowerUrl) ||
+        ".mp3" in lowerUrl ||
         "dl.snapcdn.app" in lowerUrl ||
         "d.rapidcdn.app" in lowerUrl ||
         "rapidcdn.app" in lowerUrl ||
-        "snapinsta" in lowerUrl && "token=" in lowerUrl ||
+        ("snapinsta" in lowerUrl && "token=" in lowerUrl) ||
         ("cdninstagram.com" in lowerUrl && ("/o1/v/" in lowerUrl || "video" in lowerUrl)) ||
-        "media.fastdl.app" in lowerUrl
+        "media.fastdl.app" in lowerUrl ||
+        "googlevideo.com/videoplayback" in lowerUrl
 }

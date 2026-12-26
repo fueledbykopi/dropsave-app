@@ -11,22 +11,19 @@ android {
         applicationId = "com.dropsave.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.0.0"
-
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
+        versionCode = 9
+        versionName = "2.1.0"
     }
 
     packaging {
-        jniLibs {
-            useLegacyPackaging = true
-            keepDebugSymbols += "**/*.zip.so"
-            excludes += listOf("lib/armeabi-v7a/**", "lib/armeabi/**", "lib/x86/**", "lib/x86_64/**")
-        }
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/DEPENDENCIES",
+                "META-INF/*.kotlin_module",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json"
+            )
         }
     }
 
@@ -47,8 +44,12 @@ android {
 
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = signingConfigs.getByName("release")
         }
         getByName("debug") {
@@ -67,15 +68,11 @@ android {
 }
 
 dependencies {
-    // Pure Native Android UI (Zero Compose, Zero Material3, Zero AppCompat, Zero Coil)
+    // 100% Pure Native Android UI & HTTP (Zero yt-dlp, Zero FFmpeg, Zero Compose, Zero Coil)
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-
-    val youtubedlVersion = "0.18.1"
-    implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlVersion")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlVersion")
 }

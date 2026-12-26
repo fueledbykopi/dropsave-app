@@ -631,7 +631,7 @@ class MainActivity : ComponentActivity() {
                             updateQueueItem(pid) {
                                 it.copy(status = BatchItemStatus.FAILED, error = friendlyError(msg))
                             }
-                            if (initialItems.size == 1 && item.platform == SocialPlatform.INSTAGRAM) {
+                            if (initialItems.size == 1) {
                                 autoOpenSnapSaveItem = item
                             }
                         }
@@ -755,27 +755,10 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        // Update Engine
-        val updateBtn = TextView(this).apply {
-            text = "Perbarui Engine yt-dlp"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(palette.textPrimary)
-            background = NativeUi.rippleBg(context, palette.pill, 10)
-            gravity = Gravity.CENTER
-            setPadding(0, NativeUi.dp(context, 10), 0, NativeUi.dp(context, 10))
-        }
-        box.addView(
-            updateBtn,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = NativeUi.dp(this@MainActivity, 10)
-            }
-        )
-
         scroll.addView(box)
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Pengaturan DropSave v2.0")
+            .setTitle("Pengaturan DropSave v2.1")
             .setView(scroll)
             .setPositiveButton("Simpan") { _, _ ->
                 StorageHelper.setCustomFolderName(this, folderInput.text.toString())
@@ -795,15 +778,6 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, "Sesi Instagram dihapus", Toast.LENGTH_SHORT).show()
             } else {
                 igLoginLauncher.launch(Intent(this, InstagramLoginActivity::class.java))
-            }
-        }
-        updateBtn.setOnClickListener {
-            updateBtn.text = "Memeriksa pembaruan..."
-            updateBtn.isEnabled = false
-            lifecycleScope.launch {
-                val res = DownloadEngine.updateEngine(this@MainActivity)
-                Toast.makeText(this@MainActivity, res, Toast.LENGTH_LONG).show()
-                dialog.dismiss()
             }
         }
 

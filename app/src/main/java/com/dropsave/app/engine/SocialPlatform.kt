@@ -23,10 +23,12 @@ enum class SocialPlatform(
             "(?:instagram\\.com|instagr\\.am)/(?:[^/]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)",
             RegexOption.IGNORE_CASE
         )
+        private val X_STATUS_REGEX = Regex(
+            "(?:x\\.com|twitter\\.com)/[^/]+/status/(\\d+)",
+            RegexOption.IGNORE_CASE
+        )
 
-        fun extractFirstUrl(input: String): String? {
-            return extractAllUrls(input).firstOrNull()
-        }
+        fun extractFirstUrl(input: String): String? = extractAllUrls(input).firstOrNull()
 
         fun extractAllUrls(input: String): List<String> {
             return URL_REGEX.findAll(input)
@@ -43,8 +45,7 @@ enum class SocialPlatform(
                 val match = IG_SHORTCODE_REGEX.find(trimmed)
                 if (match != null) {
                     val shortcode = match.groupValues[1]
-                    val isReel = "/reel" in lower
-                    val pathType = if (isReel) "reel" else "p"
+                    val pathType = if ("/reel" in lower) "reel" else "p"
                     return "https://www.instagram.com/$pathType/$shortcode/"
                 }
             }
@@ -53,6 +54,10 @@ enum class SocialPlatform(
 
         fun extractInstagramShortcode(rawUrl: String): String? {
             return IG_SHORTCODE_REGEX.find(rawUrl)?.groupValues?.getOrNull(1)
+        }
+
+        fun extractTweetId(rawUrl: String): String? {
+            return X_STATUS_REGEX.find(rawUrl)?.groupValues?.getOrNull(1)
         }
 
         fun detect(rawUrl: String): SocialPlatform {
@@ -75,17 +80,11 @@ enum class SocialPlatform(
 
 enum class DownloadQuality(
     val label: String,
-    val isAudioOnly: Boolean = false,
-    val targetShortSide: Int? = null,
-    val targetFps: Int? = null,
-    val crf: Int = 28,
-    val audioBitrate: String = "32k"
+    val isAudioOnly: Boolean = false
 ) {
-    BEST("Asli"),
-    HD_720("720p"),
-    SD_480("480p", targetShortSide = 480, targetFps = 15, crf = 28, audioBitrate = "32k"),
-    LOW_360("360p", targetShortSide = 360, targetFps = 12, crf = 32, audioBitrate = "24k"),
-    AUDIO_MP3("MP3", isAudioOnly = true)
+    BEST("HD / Asli"),
+    SD("Hemat"),
+    AUDIO_MP3("Audio MP3", isAudioOnly = true)
 }
 
 data class MediaPreview(
